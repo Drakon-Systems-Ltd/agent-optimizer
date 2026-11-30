@@ -51,6 +51,7 @@ program
       d("  ─────────────────────────────"),
       "",
       d("  FREE"),
+      `    ${w("detect")} ${d("[--json]")}                           ${d("List detected Claude-family agent systems (Claude Code, OpenClaw, Cursor, Hermes)")}`,
       `    ${w("audit")}  ${d("[--json] [--deep] [--verbose]")}    ${d("Full audit + fix advice")}`,
       `    ${w("scan")}   ${d("[-c config] [--workspace path]")}    ${d("Malware + billing scan")}`,
       `    ${w("optimize --dry-run")} ${d("[--profile name]")}      ${d("Preview optimizations")}`,

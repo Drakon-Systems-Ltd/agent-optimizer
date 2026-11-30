@@ -40,6 +40,14 @@ describe("root --help tier headings (spawned, temp HOME, no network)", () => {
     return rows;
   }
 
+  it("lists detect exactly once under FREE with its registered description", () => {
+    const out = help();
+    const detect = /^\s+detect\s+\[--json\]\s+List detected Claude-family agent systems \(Claude Code, OpenClaw, Cursor, Hermes\)$/;
+
+    expect(block(out, "FREE").filter((l) => detect.test(l))).toHaveLength(1);
+    expect(out.split("\n").filter((l) => /^\s+detect\b/.test(l))).toHaveLength(1);
+  });
+
   it("lists rollback under FREE, not under LICENSED", () => {
     const out = help();
     const free = block(out, "FREE");
