@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@drakon-systems/agent-optimizer?color=cc3534&label=npm)](https://www.npmjs.com/package/@drakon-systems/agent-optimizer)
 [![license](https://img.shields.io/badge/license-proprietary-cc3534)](LICENSE.md)
-[![tests](https://img.shields.io/badge/tests-869-brightgreen)](https://github.com/Drakon-Systems-Ltd/agent-optimizer)
+[![tests](https://img.shields.io/badge/tests-896-brightgreen)](https://github.com/Drakon-Systems-Ltd/agent-optimizer)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 
 **Stop burning money on misconfigured OpenClaw agents.**
@@ -11,7 +11,7 @@ Audit, optimize, and secure your OpenClaw deployment. One install, one command, 
 
 **Free to install. Free to audit. Pay only when you want auto-fix.**
 
-**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** 29 auditor modules, 869 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.9.8 and Hermes Agent 0.21.2.
+**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** 29 auditor modules, 896 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
 
 ## Install
 
@@ -160,7 +160,7 @@ The free audit shows every issue and every fix instruction. A license lets the C
 | **Compaction Engine** | Flags deprecated `compaction.provider: "lossless-claw"` (migrate to `plugins.slots.contextEngine`); warns when `doctor --fix` would refuse auto-migration |
 | **Vision Models** | Validates `agents.defaults.imageModel` + `tools.media.image.models` ref shape (`provider/model`); redundancy between the two knobs |
 | **Hook Events** | Recognises the v2026.9 registry: `session:auto-reset` plus the v2026.6 events `command`, `session:patch`, `gateway:shutdown`, `gateway:pre-restart` and bare event types |
-| **Security Advisories** | Version-aware checks against 73 known issues from v2026.4.12–2026.9.6, every one of the September 2026 GHSA batch keyed by its GHSA id (config.patch bypass, Control UI token disclosure, DOMPurify XSS, SecretRef exposure, Codex per-chat policy, browser CDP DNS pinning, iOS TLS pin enforcement, and more) |
+| **Security Advisories** | Version-aware checks against 73 known issues from v2026.4.12–2026.11.4, every one of the September 2026 GHSA batch keyed by its GHSA id (config.patch bypass, Control UI token disclosure, DOMPurify XSS, SecretRef exposure, Codex per-chat policy, browser CDP DNS pinning, iOS TLS pin enforcement, and more) |
 
 ### Claude Code auditors (new in v0.11.0)
 
@@ -289,7 +289,7 @@ Security
   ✗ Advisory summary: 37 security advisories (17 critical, 20 warnings) — upgrade to v2026.9.3+
 ```
 
-Covers 73 known issues across v2026.4.12 through v2026.9.6, from the config.patch gateway bypass to the September 2026 GitHub Security Advisory batch (every entry carries its GHSA id so you can look it up). The audit also tells you when its advisory data is older than your installed OpenClaw.
+Covers 73 known issues across v2026.4.12 through v2026.11.4, from the config.patch gateway bypass to the September 2026 GitHub Security Advisory batch (every entry carries its GHSA id so you can look it up). The audit also tells you when its advisory data is older than your installed OpenClaw.
 
 ## Licensing
 
@@ -348,8 +348,8 @@ Memory Search
   ✓ Dreaming enabled (schedule: 0 3 * * *)
 
 Security
-  ✓ OpenClaw version: Detected OpenClaw 2026.9.8
-  ✓ No known security advisories for this version (advisory data current to v2026.9.8)
+  ✓ OpenClaw version: Detected OpenClaw 2026.12.3
+  ✓ No known security advisories for this version (advisory data current to v2026.12.3)
 
 Channel Security
   ⚠ No default DM policy set

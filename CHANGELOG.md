@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0]
+
+Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
+
+### Added
+
+- **GHSA-pw3x-g8v8-fvj2 (OpenClaw delegation approval bypass, CVSS 8.8,
+  published 2026-11-19).** Flagged as **fail** on 2026.9.2 through 2026.10.32
+  and 2026.11.1 through 2026.11.3. Advisories can now carry bounded
+  `affected` ranges, so each vulnerable branch is pointed at its own patched
+  release (extended-stable 2026.10.33, stable 2026.11.4) and the summary's
+  upgrade target follows the detected branch. 2026.9.1 and older, 2026.10.33+,
+  2026.11.0 and 2026.11.4+ are not flagged. 73 advisories total.
+- **OpenClaw 2026.12 doctor migrations in the Legacy Config auditor**, mirroring
+  the legacyRules bundled in OpenClaw 2026.12.2: retired
+  `agents.defaults.heartbeat` and per-agent `heartbeat`, `defaultModel`,
+  `models.pricing`, `models.providers.codex` / `openai-codex`,
+  `audio.transcription`, `agents.defaults.cliBackends`,
+  `gateway.controlUi.experimental.claws`, empty `plugins.installs`,
+  `agents.defaults.embeddedAgent.cyberFailover.model`, out-of-range
+  `gateway.port`, **zero-duration `session.maintenance.pruneAfter` /
+  `resetArchiveRetention` (immediate deletion)**, `sandbox.browser.network:
+  none` (defaults and per agent), flat `memory.search.chunkSize/chunkOverlap/
+  maxResults`, `memory.search.provider: auto`, and
+  `channels.<id>.threadBindings.spawnSubagentSessions/spawnAcpSessions`.
+- **Hermes Agent 0.23.6 removed-key checks** (config migrations 46, 47, 50, 51
+  and 52): `mcp_servers.<name>.disabled`, `compression.threshold_tokens:
+  256000`, `security.tirith_*`, `cron.bot_chat_delivery_timeout_seconds`,
+  `browser.backend` and `browser.extension_control`.
+
+### Changed
+
+- Advisory data is now current to v2026.12.3. The hook-event registry was
+  re-checked against 2026.12.2 and is unchanged since 2026.9.8.
+- The Hermes config-schema head moved from v44 (0.21.2) to **v56** (0.23.6);
+  configs below it get the "behind the schema" info note, v56+ passes.
+- `hooks.internal.handlers[]` is described as retired (2026.12): move modules
+  to hook directories first, because `openclaw doctor --fix` removes the
+  registrations without creating hook files.
+
 ## [0.16.4] - 2026-11-20
 
 ### Fixed
