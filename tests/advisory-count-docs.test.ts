@@ -12,7 +12,7 @@ import ts from "typescript";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Bump together with the README when advisories are added or removed.
-const EXPECTED_ADVISORY_COUNT = 72;
+const EXPECTED_ADVISORY_COUNT = 73;
 
 function countAdvisories(): number {
   const file = "src/auditors/openclaw/security-advisories.ts";

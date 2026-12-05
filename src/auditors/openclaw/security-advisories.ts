@@ -2,7 +2,12 @@ import type { AuditResult } from "../../types.js";
 import { isOlderThan } from "../../utils/config.js";
 
 interface SecurityAdvisory {
+  // First stable release carrying the fix. Without `affected`, the advisory
+  // applies to every version older than this.
   fixedIn: string;
+  // Bounded vulnerable ranges for advisories that do not affect every older
+  // release (>= from, < fixedIn), e.g. a branch with its own backport.
+  affected?: Array<{ from: string; fixedIn: string }>;
   severity: "fail" | "warn";
   check: string;
   message: string;
@@ -539,11 +544,31 @@ const ADVISORIES: SecurityAdvisory[] = [
     message: "Shared Rust Gateway client includes a Rustls version affected by GHSA-2mjx-qc3c-rqvc",
     fix: "Upgrade to OpenClaw v2026.9.6+",
   },
+  // GitHub Security Advisory published 2026-11-19. Vulnerable:
+  // >= 2026.9.2, < 2026.10.33 and >= 2026.11.1, < 2026.11.4 (CVSS 8.8).
+  {
+    fixedIn: "2026.11.4",
+    affected: [
+      { from: "2026.9.2", fixedIn: "2026.10.33" },
+      { from: "2026.11.1", fixedIn: "2026.11.4" },
+    ],
+    severity: "fail",
+    check: "Delegation approval bypass for restricted agents (GHSA-pw3x-g8v8-fvj2)",
+    message: "GHSA-pw3x-g8v8-fvj2: the openclaw tool could apply persistent configuration changes without approval when tool policy denied execution and file writes, letting a restricted agent enable host command execution (CVSS 8.8; affects 2026.9.2 through 2026.10.32 and 2026.11.1 through 2026.11.3)",
+    fix: "Upgrade to OpenClaw v2026.11.4+ (extended-stable: v2026.10.33+). Until then, set tools.exec.mode to ask and deny untrusted delegated changes",
+  },
 ];
 
 // Newest OpenClaw release this advisory table covers. Bump when refreshing the
 // table — the version-currency checks below key off it.
-export const ADVISORY_TABLE_CURRENT = "2026.9.8";
+export const ADVISORY_TABLE_CURRENT = "2026.12.3";
+
+// Patched version that applies to `version`, or undefined when the advisory
+// does not affect it.
+function fixTargetFor(a: SecurityAdvisory, version: string): string | undefined {
+  if (!a.affected) return isOlderThan(version, a.fixedIn) ? a.fixedIn : undefined;
+  return a.affected.find((r) => !isOlderThan(version, r.from) && isOlderThan(version, r.fixedIn))?.fixedIn;
+}
 
 export function auditSecurityAdvisories(openclawVersion: string): AuditResult[] {
   const results: AuditResult[] = [];
@@ -579,7 +604,13 @@ export function auditSecurityAdvisories(openclawVersion: string): AuditResult[] 
   }
 
   // Check each advisory
-  const applicable = ADVISORIES.filter((a) => isOlderThan(openclawVersion, a.fixedIn));
+  // Resolve each advisory to the patched version for the detected branch.
+  const applicableFixes = new Map<SecurityAdvisory, string>();
+  for (const a of ADVISORIES) {
+    const fixedIn = fixTargetFor(a, openclawVersion);
+    if (fixedIn) applicableFixes.set(a, fixedIn);
+  }
+  const applicable = [...applicableFixes.keys()];
 
   if (applicable.length === 0) {
     results.push({
@@ -605,8 +636,8 @@ export function auditSecurityAdvisories(openclawVersion: string): AuditResult[] 
   }
 
   // Summary
-  const latestFix = applicable.reduce((max, a) =>
-    isOlderThan(max, a.fixedIn) ? a.fixedIn : max, applicable[0].fixedIn);
+  const latestFix = [...applicableFixes.values()].reduce((max, v) =>
+    isOlderThan(max, v) ? v : max);
 
   results.push({
     category: "Security",
