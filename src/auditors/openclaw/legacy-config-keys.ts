@@ -1,9 +1,11 @@
 import type { AuditResult, OpenClawConfig } from "../../types.js";
 
-// Legacy config paths that OpenClaw's doctor migrates (2026.5–2026.9 window).
+// Legacy config paths that OpenClaw's doctor migrates (2026.5–2026.12 window).
 // Sources: src/commands/doctor/shared/legacy-config-migrations.*.ts and
 // legacy-config-core-migrate.ts in OpenClaw 2026.9.4 and 2026.9.8, and
 // src/config/web-search-legacy-provider-keys.ts (unchanged through 2026.9.8).
+// 2026.12 additions mirror the legacyRules bundled in OpenClaw 2026.12.2
+// (dist/legacy-config-migrations-*.mjs and ...runtime.models-*.mjs).
 // (bundled as dist/legacy-*.mjs). Rule messages mirror the upstream
 // legacyRules so `openclaw doctor` and this audit tell the same story.
 
@@ -59,6 +61,21 @@ interface LegacyPathRule {
   // Flag on own-key presence of the last segment, null included (upstream
   // removes these with an Object.hasOwn check). `match` is ignored.
   ownKey?: boolean;
+}
+
+// Mirrors upstream isZeroDuration: bare numbers and unit-less strings read as
+// days; `false` and anything unparseable never match.
+function isZeroDuration(value: unknown): boolean {
+  if (typeof value === "number") return value === 0;
+  return typeof value === "string" && /^\s*0+(\.0+)?\s*(ms|s|m|h|d|w)?\s*$/i.test(value);
+}
+
+function isNoneNetwork(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase() === "none";
+}
+
+function isAutoProvider(value: unknown): boolean {
+  return typeof value === "string" && value.trim().toLowerCase() === "auto";
 }
 
 const doctorFix = "Run: openclaw doctor --fix (migrates legacy keys in place)";
@@ -301,6 +318,89 @@ const LEGACY_PATH_RULES: LegacyPathRule[] = [
     check: "agents.defaults.silentReply.internal",
     message: "agents.defaults.silentReply.internal was removed — only channel groups may use NO_REPLY",
   },
+  // 2026.9.9–2026.12.3 doctor migrations (mirrors the 2026.12.2 legacyRules).
+  {
+    path: ["agents", "defaults", "heartbeat"],
+    check: "agents.defaults.heartbeat",
+    message: "Heartbeat configuration is retired — doctor preserves it as an editable automation",
+  },
+  {
+    path: ["defaultModel"],
+    check: "defaultModel",
+    message: "defaultModel moved to agents.defaults.model",
+  },
+  {
+    path: ["models", "pricing"],
+    check: "models.pricing",
+    message: "models.pricing is retired because pricing ships with the hosted catalog",
+  },
+  {
+    path: ["models", "providers", "codex"],
+    check: "models.providers.codex",
+    message: "models.providers.codex is legacy — doctor moves it to models.providers.openai",
+  },
+  {
+    path: ["models", "providers", "openai-codex"],
+    check: "models.providers.openai-codex",
+    message: "models.providers.openai-codex is legacy — doctor moves it to models.providers.openai",
+  },
+  {
+    path: ["audio", "transcription"],
+    check: "audio.transcription",
+    message: "audio.transcription is retired — use a capability-tagged tools.media.models entry instead",
+  },
+  {
+    path: ["agents", "defaults", "cliBackends"],
+    check: "agents.defaults.cliBackends",
+    message: "agents.defaults.cliBackends is retired — CLI backend adapters now register through plugins (https://docs.openclaw.ai/plugins/cli-backend-plugins)",
+  },
+  {
+    path: ["gateway", "controlUi", "experimental", "claws"],
+    check: "gateway.controlUi.experimental.claws",
+    message: "gateway.controlUi.experimental.claws moved to gateway.controlUi.experimental.templates",
+  },
+  {
+    path: ["plugins", "installs"],
+    check: "plugins.installs",
+    message: "An empty plugins.installs is retired — install records live in SQLite",
+    match: (v) => !!v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0,
+  },
+  {
+    path: ["agents", "defaults", "embeddedAgent", "cyberFailover", "model"],
+    check: "agents.defaults.embeddedAgent.cyberFailover.model",
+    message: "agents.defaults.embeddedAgent.cyberFailover.model is retired — automatic cyber-policy retries use the active model through approved Daybreak access",
+    ownKey: true,
+  },
+  {
+    path: ["gateway", "port"],
+    check: "gateway.port",
+    message: "gateway.port is outside the valid TCP range (1–65535) — doctor removes it to avoid a startup failure",
+    match: (v) => typeof v === "number" && (v < 1 || v > 65535),
+  },
+  {
+    path: ["session", "maintenance", "pruneAfter"],
+    check: "session.maintenance.pruneAfter",
+    message: "session.maintenance.pruneAfter is a zero duration — this causes immediate deletion of eligible stale session entries; doctor removes it so the documented 30d default applies",
+    match: isZeroDuration,
+  },
+  {
+    path: ["session", "maintenance", "resetArchiveRetention"],
+    check: "session.maintenance.resetArchiveRetention",
+    message: "session.maintenance.resetArchiveRetention is a zero duration — this causes immediate deletion of all reset transcript archives; doctor removes it so the keep-by-default retention applies",
+    match: isZeroDuration,
+  },
+  {
+    path: ["memory", "search", "provider"],
+    check: "memory.search.provider",
+    message: 'memory.search.provider = "auto" is legacy — use "openai" explicitly',
+    match: isAutoProvider,
+  },
+  {
+    path: ["memorySearch", "provider"],
+    check: "memorySearch.provider",
+    message: 'memorySearch.provider = "auto" is legacy — use "openai" explicitly',
+    match: isAutoProvider,
+  },
 ];
 
 function hasOwnKey(record: unknown, key: string): boolean {
@@ -432,6 +532,28 @@ export function auditLegacyConfigKeys(config: OpenClawConfig): AuditResult[] {
     });
   }
 
+  // memory.search flat chunkSize/chunkOverlap/maxResults (nested upstream).
+  const flatMemory = ["chunkSize", "chunkOverlap", "maxResults"].filter((k) =>
+    hasOwnKey(getPath(config, ["memory", "search"]), k));
+  if (flatMemory.length > 0) {
+    results.push({ category: "Legacy Config", check: "memory.search flat fields", status: "warn",
+      message: `memory.search.{${flatMemory.join(", ")}} are legacy flat fields — doctor moves them to memory.search.chunking.tokens/overlap and memory.search.query.maxResults`,
+      fix: doctorFix });
+  }
+
+  // channels.<id>.threadBindings.spawnSubagentSessions/spawnAcpSessions → spawnSessions
+  const channelsRoot = getPath(config, ["channels"]);
+  if (channelsRoot && typeof channelsRoot === "object" && !Array.isArray(channelsRoot)) {
+    for (const [id, channel] of Object.entries(channelsRoot as Record<string, unknown>)) {
+      const tb = getPath(channel, ["threadBindings"]);
+      if (hasOwnKey(tb, "spawnSubagentSessions") || hasOwnKey(tb, "spawnAcpSessions")) {
+        results.push({ category: "Legacy Config", check: `channels.${id}.threadBindings.spawnSessions`, status: "warn",
+          message: `channels.${id}.threadBindings.spawnSubagentSessions/spawnAcpSessions were replaced by channels.${id}.threadBindings.spawnSessions`,
+          fix: doctorFix });
+      }
+    }
+  }
+
   // Code Mode rules use own-key presence, including keys with null values.
   const reportCodeMode = (scope: unknown, label: string): void => {
     const codeMode = getPath(scope, ["tools", "codeMode"]);
@@ -467,6 +589,22 @@ export function auditLegacyConfigKeys(config: OpenClawConfig): AuditResult[] {
   }
   for (const [label, agent] of agentScopes) {
     reportCodeMode(agent, `${label}.`);
+    if (hasOwnKey(agent, "heartbeat") && (agent as Record<string, unknown>).heartbeat !== undefined) {
+      results.push({ category: "Legacy Config", check: `${label}.heartbeat`, status: "warn",
+        message: `${label}.heartbeat — per-agent heartbeat configuration is retired and needs doctor --fix before startup`,
+        fix: doctorFix });
+    }
+    const browserNetwork = getPath(agent, ["sandbox", "browser", "network"]);
+    if (isNoneNetwork(browserNetwork)) {
+      results.push({ category: "Legacy Config", check: `${label}.sandbox.browser.network`, status: "warn",
+        message: `${label}.sandbox.browser.network = "none" cannot expose the browser control port — doctor disables the sidecar and restores the dedicated browser network`,
+        fix: doctorFix });
+    }
+  }
+  if (isNoneNetwork(getPath(config, ["agents", "defaults", "sandbox", "browser", "network"]))) {
+    results.push({ category: "Legacy Config", check: "agents.defaults.sandbox.browser.network", status: "warn",
+      message: 'agents.defaults.sandbox.browser.network = "none" cannot expose the browser control port — doctor disables the sidecar and restores the dedicated browser network',
+      fix: doctorFix });
   }
   const surfaces = getPath(config, ["surfaces"]);
   if (surfaces && typeof surfaces === "object" && !Array.isArray(surfaces)) {

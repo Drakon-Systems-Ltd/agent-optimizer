@@ -10,8 +10,8 @@ export function auditHooksDeprecations(config: OpenClawConfig): AuditResult[] {
       category: "Hooks",
       check: "Legacy handlers[] format",
       status: "warn",
-      message: "hooks.internal.handlers[] is deprecated — replaced by directory-based discovery with entries.<name>",
-      fix: "Migrate handlers to ~/.openclaw/hooks/<name>/ directories and configure via hooks.internal.entries.<name>",
+      message: "hooks.internal.handlers[] is retired (2026.12) — replaced by directory-based discovery with entries.<name>",
+      fix: "Move each handler module to a managed/workspace hook directory with HOOK.md + a handler file, and configure via hooks.internal.entries.<name>, BEFORE running openclaw doctor --fix: the fix removes the retired registrations and does not create executable hook files",
     });
   }
 

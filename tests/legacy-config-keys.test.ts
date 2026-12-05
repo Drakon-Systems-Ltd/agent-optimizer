@@ -428,4 +428,136 @@ describe("auditLegacyConfigKeys", () => {
     expect(results.every((r) => r.status === "warn" && r.category === "Legacy Config")).toBe(true);
     expect(results.every((r) => r.fix?.includes("openclaw doctor --fix"))).toBe(true);
   });
+  // ── 2026.9.9–2026.12.3 doctor migrations (evidenced from the 2026.12.2 dist) ──
+  describe("2026.12 doctor migrations", () => {
+    const cfg = (c: unknown) => c as OpenClawConfig;
+    const find = (c: unknown, check: string) =>
+      auditLegacyConfigKeys(cfg(c)).find((r) => r.check === check);
+
+    it("flags retired agents.defaults.heartbeat (preserved as an automation)", () => {
+      const r = find({ agents: { defaults: { heartbeat: { every: "1h" } } } }, "agents.defaults.heartbeat");
+      expect(r?.status).toBe("warn");
+      expect(r?.message).toContain("automation");
+    });
+
+    it("flags per-agent heartbeat under agents.entries and agents.list", () => {
+      expect(find({ agents: { entries: { main: { heartbeat: { every: "30m" } } } } }, "agents.entries.main.heartbeat")).toBeDefined();
+      expect(find({ agents: { list: [{ id: "main", heartbeat: { every: "30m" } }] } }, "agents.list[0].heartbeat")).toBeDefined();
+      expect(find({ agents: { entries: { main: { model: "x" } } } }, "agents.entries.main.heartbeat")).toBeUndefined();
+    });
+
+    it("flags defaultModel (moved to agents.defaults.model)", () => {
+      const r = find({ defaultModel: "anthropic/claude-opus-5-5" }, "defaultModel");
+      expect(r?.message).toContain("agents.defaults.model");
+    });
+
+    it("flags retired models.pricing", () => {
+      expect(find({ models: { pricing: { enabled: true } } }, "models.pricing")?.message).toContain("hosted catalog");
+    });
+
+    it("flags audio.transcription (moved to tools.media.models)", () => {
+      expect(find({ audio: { transcription: { command: ["whisper"] } } }, "audio.transcription")?.message)
+        .toContain("tools.media.models");
+    });
+
+    it("flags agents.defaults.cliBackends (adapters register through plugins)", () => {
+      expect(find({ agents: { defaults: { cliBackends: { x: {} } } } }, "agents.defaults.cliBackends")?.message)
+        .toContain("plugins");
+    });
+
+    it("flags gateway.controlUi.experimental.claws (moved to templates)", () => {
+      expect(find({ gateway: { controlUi: { experimental: { claws: true } } } }, "gateway.controlUi.experimental.claws")?.message)
+        .toContain("templates");
+    });
+
+    it("flags an empty plugins.installs but not a populated one", () => {
+      expect(find({ plugins: { installs: {} } }, "plugins.installs")).toBeDefined();
+      expect(find({ plugins: { installs: { x: { source: "npm" } } } }, "plugins.installs")).toBeUndefined();
+    });
+
+    it("flags agents.defaults.embeddedAgent.cyberFailover.model (own key, null included)", () => {
+      expect(find({ agents: { defaults: { embeddedAgent: { cyberFailover: { model: "x" } } } } },
+        "agents.defaults.embeddedAgent.cyberFailover.model")).toBeDefined();
+      expect(find({ agents: { defaults: { embeddedAgent: { cyberFailover: { model: null } } } } },
+        "agents.defaults.embeddedAgent.cyberFailover.model")).toBeDefined();
+      expect(find({ agents: { defaults: { embeddedAgent: { cyberFailover: {} } } } },
+        "agents.defaults.embeddedAgent.cyberFailover.model")).toBeUndefined();
+    });
+
+    it("flags gateway.port outside 1-65535 only", () => {
+      for (const port of [0, -1, 65536, 99999]) {
+        expect(find({ gateway: { port } }, "gateway.port"), String(port)).toBeDefined();
+      }
+      for (const port of [1, 18789, 65535]) {
+        expect(find({ gateway: { port } }, "gateway.port"), String(port)).toBeUndefined();
+      }
+    });
+
+    it("flags zero-duration session.maintenance retention (immediate deletion)", () => {
+      for (const v of [0, "0", "0d", "0h", "0m", " 0s "]) {
+        expect(find({ session: { maintenance: { pruneAfter: v } } }, "session.maintenance.pruneAfter"), String(v)).toBeDefined();
+        expect(find({ session: { maintenance: { resetArchiveRetention: v } } }, "session.maintenance.resetArchiveRetention"), String(v)).toBeDefined();
+      }
+      for (const v of ["30d", "12h", 1, false, "never"]) {
+        expect(find({ session: { maintenance: { pruneAfter: v } } }, "session.maintenance.pruneAfter"), String(v)).toBeUndefined();
+        expect(find({ session: { maintenance: { resetArchiveRetention: v } } }, "session.maintenance.resetArchiveRetention"), String(v)).toBeUndefined();
+      }
+      expect(find({ session: { maintenance: { pruneAfter: "0d" } } }, "session.maintenance.pruneAfter")?.message)
+        .toContain("immediate deletion");
+    });
+
+    it("flags sandbox.browser.network = none on defaults and per agent", () => {
+      expect(find({ agents: { defaults: { sandbox: { browser: { network: "none" } } } } },
+        "agents.defaults.sandbox.browser.network")).toBeDefined();
+      expect(find({ agents: { defaults: { sandbox: { browser: { network: " None " } } } } },
+        "agents.defaults.sandbox.browser.network")).toBeDefined();
+      expect(find({ agents: { defaults: { sandbox: { browser: { network: "bridge" } } } } },
+        "agents.defaults.sandbox.browser.network")).toBeUndefined();
+      expect(find({ agents: { entries: { w: { sandbox: { browser: { network: "none" } } } } } },
+        "agents.entries.w.sandbox.browser.network")).toBeDefined();
+    });
+
+    it("flags flat memory.search chunkSize/chunkOverlap/maxResults", () => {
+      const r = find({ memory: { search: { chunkSize: 400, maxResults: 5 } } }, "memory.search flat fields");
+      expect(r?.message).toContain("chunkSize");
+      expect(r?.message).toContain("maxResults");
+      expect(find({ memory: { search: { chunking: { tokens: 400 } } } }, "memory.search flat fields")).toBeUndefined();
+    });
+
+    it("flags memory search provider = auto (case/space-insensitive) on both locations", () => {
+      expect(find({ memory: { search: { provider: "auto" } } }, "memory.search.provider")).toBeDefined();
+      expect(find({ memorySearch: { provider: " Auto " } }, "memorySearch.provider")).toBeDefined();
+      expect(find({ memory: { search: { provider: "openai" } } }, "memory.search.provider")).toBeUndefined();
+    });
+
+    it("flags channels.<id>.threadBindings spawn split keys", () => {
+      const r = find({ channels: { discord: { threadBindings: { spawnSubagentSessions: true } } } },
+        "channels.discord.threadBindings.spawnSessions");
+      expect(r?.message).toContain("spawnSessions");
+      expect(find({ channels: { slack: { threadBindings: { spawnAcpSessions: false } } } },
+        "channels.slack.threadBindings.spawnSessions")).toBeDefined();
+      expect(find({ channels: { discord: { threadBindings: { spawnSessions: true } } } },
+        "channels.discord.threadBindings.spawnSessions")).toBeUndefined();
+    });
+
+    it("flags models.providers.codex / openai-codex (moved to openai)", () => {
+      expect(find({ models: { providers: { codex: {} } } }, "models.providers.codex")?.message).toContain("models.providers.openai");
+      expect(find({ models: { providers: { "openai-codex": {} } } }, "models.providers.openai-codex")).toBeDefined();
+      expect(find({ models: { providers: { openai: {} } } }, "models.providers.openai")).toBeUndefined();
+    });
+
+    it("every 2026.12 finding is a warn pointing at doctor --fix", () => {
+      const results = auditLegacyConfigKeys(cfg({
+        defaultModel: "x", models: { pricing: {}, providers: { codex: {} } },
+        audio: { transcription: {} }, gateway: { port: 0, controlUi: { experimental: { claws: true } } },
+        plugins: { installs: {} },
+        session: { maintenance: { pruneAfter: "0d" } },
+        memory: { search: { chunkSize: 1, provider: "auto" } },
+        agents: { defaults: { heartbeat: {}, cliBackends: {}, sandbox: { browser: { network: "none" } } } },
+      }));
+      expect(results.length).toBeGreaterThanOrEqual(12);
+      expect(results.every((r) => r.status === "warn" && r.category === "Legacy Config")).toBe(true);
+      expect(results.every((r) => r.fix?.includes("openclaw doctor --fix"))).toBe(true);
+    });
+  });
 });

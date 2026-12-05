@@ -217,9 +217,9 @@ describe("runHermesAuditors — named profiles", () => {
   });
 });
 
-describe("runHermesAuditors — 0.21.2 drift checks through the runner", () => {
+describe("runHermesAuditors — 0.23.6 drift checks through the runner", () => {
   it("passes the config-version check on a current schema and warns below the floor", () => {
-    const ok = runHermesAuditors(writeConfig(`${HEALTHY_CONFIG}_config_version: 44\n`));
+    const ok = runHermesAuditors(writeConfig(`${HEALTHY_CONFIG}_config_version: 56\n`));
     expect(ok.find((r) => r.check === "Config schema version")?.status).toBe("pass");
     const old = runHermesAuditors(writeConfig(`${HEALTHY_CONFIG}_config_version: 5\n`));
     const r = old.find((r) => r.check === "Config schema version");

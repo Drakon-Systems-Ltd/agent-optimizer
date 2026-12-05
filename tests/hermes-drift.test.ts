@@ -13,7 +13,7 @@ import {
 import { parseHermesVersion } from "../src/detect/index.js";
 import type { HermesConfig } from "../src/auditors/hermes/types.js";
 
-// Hermes Agent 0.21.2 (v2026.9.11) drift: config schema floor + removed keys
+// Hermes Agent 0.23.6 drift (schema head v56; 0.21.2 was v44): config schema floor + removed keys
 // from config_migrations.py, and the dual version scheme.
 function fromYaml(y: string): HermesConfig {
   return (parseYaml(y) ?? {}) as HermesConfig;
@@ -22,7 +22,7 @@ function fromYaml(y: string): HermesConfig {
 describe("auditHermesConfigVersion", () => {
   it("pins the upstream constants (config_migrations.py / config_defaults.py)", () => {
     expect(HERMES_SUPPORT_FLOOR_VERSION).toBe(12);
-    expect(HERMES_LATEST_CONFIG_VERSION).toBe(44);
+    expect(HERMES_LATEST_CONFIG_VERSION).toBe(56);
   });
 
   it("stays quiet when _config_version is absent (fresh config gets the normal ladder)", () => {
@@ -51,13 +51,15 @@ describe("auditHermesConfigVersion", () => {
   it("emits info for an in-support but stale schema", () => {
     const r = auditHermesConfigVersion(fromYaml(`_config_version: 12\n`)).find((x) => x.check === "Config schema version");
     expect(r?.status).toBe("info");
-    expect(r?.message).toContain("v44");
+    expect(r?.message).toContain("v56");
     expect(r?.message).toContain("hermes config migrate");
   });
 
   it("passes on the current schema (and newer)", () => {
-    expect(auditHermesConfigVersion(fromYaml(`_config_version: 44\n`))[0].status).toBe("pass");
-    expect(auditHermesConfigVersion(fromYaml(`_config_version: 45\n`))[0].status).toBe("pass");
+    expect(auditHermesConfigVersion(fromYaml(`_config_version: 56\n`))[0].status).toBe("pass");
+    expect(auditHermesConfigVersion(fromYaml(`_config_version: 57\n`))[0].status).toBe("pass");
+    // v44 was the 0.21.2 head; it is now 12 migrations behind (0.23.6).
+    expect(auditHermesConfigVersion(fromYaml(`_config_version: 44\n`))[0].status).toBe("info");
   });
 
   it("coerces like upstream _coerce_config_version", () => {
@@ -111,6 +113,53 @@ describe("auditHermesRemovedKeys", () => {
     );
     expect(r?.status).toBe("warn");
     expect(r?.message).toContain("every profile under profiles/");
+  });
+
+  it("warns on security.tirith_* with the migration-50 reason", () => {
+    const r = auditHermesRemovedKeys(fromYaml(`security:\n  tirith_enabled: true\n  tirith_fail_open: false\n`)).find(
+      (x) => x.check === "security.tirith_*"
+    );
+    expect(r?.status).toBe("warn");
+    expect(r?.message).toContain("tirith_enabled");
+    expect(r?.message).toContain("tirith_fail_open");
+    expect(r?.message).toContain("no longer bundled");
+    expect(auditHermesRemovedKeys(fromYaml(`security:\n  redact_secrets: true\n`))).toHaveLength(0);
+  });
+
+  it("warns on cron.bot_chat_delivery_timeout_seconds with the migration-51 reason", () => {
+    const r = auditHermesRemovedKeys(fromYaml(`cron:\n  bot_chat_delivery_timeout_seconds: 120\n`)).find(
+      (x) => x.check === "cron.bot_chat_delivery_timeout_seconds"
+    );
+    expect(r?.status).toBe("warn");
+    expect(r?.message).toContain("receipt");
+  });
+
+  it("warns on browser.backend and browser.extension_control with the migration-52 reason", () => {
+    const results = auditHermesRemovedKeys(fromYaml(`browser:\n  backend: agent-browser\n  extension_control: true\n`));
+    const backend = results.find((x) => x.check === "browser.backend");
+    expect(backend?.status).toBe("warn");
+    expect(backend?.message).toContain("browser_exec");
+    expect(results.some((x) => x.check === "browser.extension_control")).toBe(true);
+    expect(auditHermesRemovedKeys(fromYaml(`browser:\n  headless: true\n`))).toHaveLength(0);
+  });
+
+  it("warns on a truthy legacy mcp_servers.<name>.disabled (migration 46) but not an inert one", () => {
+    const hit = auditHermesRemovedKeys(
+      fromYaml(`mcp_servers:\n  github:\n    command: x\n    disabled: true\n  off:\n    disabled: "yes"\n  inert:\n    disabled: false\n`)
+    );
+    expect(hit.map((r) => r.check).sort()).toEqual(["mcp_servers.github.disabled", "mcp_servers.off.disabled"]);
+    expect(hit[0].message).toContain("enabled: false");
+    expect(auditHermesRemovedKeys(fromYaml(`mcp_servers:\n  inert:\n    disabled: false\n`))).toHaveLength(0);
+  });
+
+  it("warns on compression.threshold_tokens: 256000 only (migration 47 drops just the old default)", () => {
+    const r = auditHermesRemovedKeys(fromYaml(`compression:\n  threshold_tokens: 256000\n`)).find(
+      (x) => x.check === "compression.threshold_tokens"
+    );
+    expect(r?.status).toBe("warn");
+    expect(r?.message).toContain("256000");
+    expect(auditHermesRemovedKeys(fromYaml(`compression:\n  threshold_tokens: 128000\n`))).toHaveLength(0);
+    expect(auditHermesRemovedKeys(fromYaml(`compression:\n  threshold_tokens: null\n`))).toHaveLength(0);
   });
 
   it("flags all three at once", () => {

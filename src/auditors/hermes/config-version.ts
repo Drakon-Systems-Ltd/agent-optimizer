@@ -2,7 +2,7 @@ import type { AuditResult } from "../../types.js";
 import type { HermesConfig } from "./types.js";
 
 // Hermes config schema versioning (hermes_cli/config_migrations.py +
-// hermes_cli/config.py in Hermes Agent 0.21.2 / v2026.9.11).
+// hermes_cli/config.py in Hermes Agent 0.23.6, DEFAULT_CONFIG._config_version = 56 in config_defaults.py).
 //
 // - DEFAULT_CONFIG._config_version is the latest schema; `hermes config
 //   migrate` (also run at startup) walks a config forward one step at a time.
@@ -14,7 +14,7 @@ import type { HermesConfig } from "./types.js";
 //   config (normal ladder + version stamp), not an ancient install — so we
 //   stay quiet on absence.
 export const HERMES_SUPPORT_FLOOR_VERSION = 12;
-export const HERMES_LATEST_CONFIG_VERSION = 44;
+export const HERMES_LATEST_CONFIG_VERSION = 56;
 
 /** Mirror of upstream _coerce_config_version: bool/non-int/negative -> 0 (legacy). */
 export function coerceHermesConfigVersion(value: unknown): number {
@@ -47,7 +47,7 @@ export function auditHermesConfigVersion(config: HermesConfig): AuditResult[] {
       category: "Hermes Config Version",
       check: "Config schema version",
       status: "info",
-      message: `_config_version: ${version} is behind the Hermes 0.21.2 schema (v${HERMES_LATEST_CONFIG_VERSION}) — Hermes auto-migrates it on next start; run \`hermes config migrate\` to do it now`,
+      message: `_config_version: ${version} is behind the Hermes 0.23.6 schema (v${HERMES_LATEST_CONFIG_VERSION}) — Hermes auto-migrates it on next start; run \`hermes config migrate\` to do it now`,
     });
   } else {
     results.push({

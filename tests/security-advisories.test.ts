@@ -119,7 +119,7 @@ describe("auditSecurityAdvisories", () => {
   });
 
   it("notes advisory-data staleness when detected version is newer than the table", () => {
-    const results = auditSecurityAdvisories("2026.10.1");
+    const results = auditSecurityAdvisories("2026.12.4");
     expect(
       results.some((r) => r.check === "Advisory data currency" && r.status === "info")
     ).toBe(true);
@@ -130,8 +130,8 @@ describe("auditSecurityAdvisories", () => {
     expect(results.some((r) => r.check === "Advisory data currency")).toBe(false);
   });
 
-  it("covers the OpenClaw releases through 2026.9.8", () => {
-    expect(ADVISORY_TABLE_CURRENT).toBe("2026.9.8");
+  it("covers the OpenClaw releases through 2026.12.3", () => {
+    expect(ADVISORY_TABLE_CURRENT).toBe("2026.12.3");
   });
 
   // ── September 2026 GHSA batch (published 2026-09-11) ──────────────────────
@@ -212,13 +212,42 @@ describe("auditSecurityAdvisories", () => {
     expect(results.some((r) => r.check === "GHSA-2mjx-qc3c-rqvc (Rustls)" && r.status === "warn")).toBe(true);
   });
 
-  it("is clean on every release from 2026.9.6 through 2026.9.8", () => {
-    for (const v of ["2026.9.6", "2026.9.7", "2026.9.8"]) {
+  it("is clean on 2026.12.x releases the table covers", () => {
+    for (const v of ["2026.12.0", "2026.12.2", "2026.12.3"]) {
       const results = auditSecurityAdvisories(v);
       expect(results.some((r) => r.check === "Security advisories" && r.status === "pass")).toBe(true);
       expect(results.some((r) => r.check === "Advisory summary")).toBe(false);
       expect(results.some((r) => r.check === "Advisory data currency")).toBe(false);
     }
+  });
+
+  // ── GHSA-pw3x-g8v8-fvj2 (published 2026-11-19) ────────────────────────────
+  // Vulnerable: >= 2026.9.2, < 2026.10.33 and >= 2026.11.1, < 2026.11.4.
+  const PW3X = "Delegation approval bypass for restricted agents (GHSA-pw3x-g8v8-fvj2)";
+
+  it("flags GHSA-pw3x-g8v8-fvj2 across both vulnerable ranges", () => {
+    for (const v of ["2026.9.2", "2026.9.8", "2026.10.1", "2026.10.32", "2026.11.1", "2026.11.3"]) {
+      const results = auditSecurityAdvisories(v);
+      const hit = results.find((r) => r.check === PW3X);
+      expect(hit, v).toBeDefined();
+      expect(hit!.status).toBe("fail");
+      expect(hit!.message).toMatch(/^GHSA-pw3x-g8v8-fvj2:/);
+    }
+  });
+
+  it("does not flag GHSA-pw3x-g8v8-fvj2 outside the affected ranges", () => {
+    for (const v of ["2026.9.1", "2026.8.11", "2026.10.33", "2026.10.40", "2026.11.0", "2026.11.4", "2026.12.2", "2026.12.3"]) {
+      expect(auditSecurityAdvisories(v).some((r) => r.check === PW3X), v).toBe(false);
+    }
+  });
+
+  it("points each vulnerable branch at its own patched version", () => {
+    const ext = auditSecurityAdvisories("2026.10.5").find((r) => r.check === PW3X);
+    expect(ext!.fix).toContain("2026.10.33");
+    const stable = auditSecurityAdvisories("2026.11.2").find((r) => r.check === PW3X);
+    expect(stable!.fix).toContain("2026.11.4");
+    const summary = auditSecurityAdvisories("2026.10.5").find((r) => r.check === "Advisory summary");
+    expect(summary!.message).toContain("upgrade to v2026.10.33+");
   });
 
   it("includes the GHSA id in every September-batch check name", () => {
