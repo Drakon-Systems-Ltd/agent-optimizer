@@ -1,0 +1,446 @@
+// Offline regression tests for the publish workflows' logic (node:test, zero
+// dependencies). They run the SAME helper files the workflows run
+// (clawhub-publish.mjs, npm-publish.mjs) as child processes, in a throwaway
+// fixture directory, with PATH pointing at a directory that holds only stub
+// `clawhub` and `npm` executables. Nothing here can reach a registry: the real
+// CLIs are not on that PATH, and the stub exits 97 on any call a test did not
+// script.
+//
+// Run: node --test scripts/ci/publish-workflows.test.mjs
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const repoRoot = join(here, "..", "..");
+const CLAWHUB_HELPER = join(here, "clawhub-publish.mjs");
+const NPM_HELPER = join(here, "npm-publish.mjs");
+
+const VERSION = "0.17.1";
+const SLUG = "drakon-agent-optimizer";
+const PLUGIN = "@jarvis-drakon/agent-optimizer-openclaw-plugin";
+const NPM_NAME = "@drakon-systems/agent-optimizer";
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+// One stub serves as both `clawhub` and `npm`. It answers from a scenario file:
+// { "<exe> <key>": [ { exit, stdout, stderr }, ... ] }. The n-th call for a key
+// gets the n-th answer (the last one repeats). Every call is appended to a log.
+const STUB = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const exe = path.basename(process.argv[1]);
+const args = process.argv.slice(2).filter((a) => a !== "--no-input");
+const key = exe === "npm" ? (args[0] === "view" ? "view " + args[2] : args[0]) : args[0] + " " + args[1];
+const id = exe + " " + key;
+const log = process.env.STUB_CALLS;
+const seen = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\\n").filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.id === id).length : 0;
+fs.appendFileSync(log, JSON.stringify({ id, args }) + "\\n");
+const answers = JSON.parse(fs.readFileSync(process.env.STUB_SCENARIO, "utf8"))[id];
+if (!answers) { process.stderr.write("stub: unscripted call: " + id + "\\n"); process.exit(97); }
+const a = answers[Math.min(seen, answers.length - 1)];
+if (a.stdout) process.stdout.write(a.stdout);
+if (a.stderr) process.stderr.write(a.stderr);
+process.exit(a.exit ?? 0);
+`;
+
+function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVersion = VERSION, rootVersion = VERSION } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "publish-wf-"));
+  const bin = join(dir, "bin");
+  const work = join(dir, "work");
+  mkdirSync(bin);
+  mkdirSync(join(work, "skills", "agent-optimizer"), { recursive: true });
+  mkdirSync(join(work, "openclaw-plugin"));
+  for (const exe of ["clawhub", "npm"]) {
+    writeFileSync(join(bin, exe), STUB);
+    chmodSync(join(bin, exe), 0o755);
+  }
+  writeFileSync(
+    join(work, "skills", "agent-optimizer", "SKILL.md"),
+    `---\nname: agent-optimizer\nlicense: SEE LICENSE IN LICENSE.md\nmetadata:\n  author: Drakon Systems\n  version: ${skillVersion}\n  category: devtools\n---\n\n# Skill\n`,
+  );
+  writeFileSync(join(work, "openclaw-plugin", "package.json"), JSON.stringify({ name: PLUGIN, version: pluginVersion }));
+  writeFileSync(join(work, "openclaw-plugin", "openclaw.plugin.json"), JSON.stringify({ id: "agent-optimizer", version: manifestVersion }));
+  writeFileSync(join(work, "package.json"), JSON.stringify({ name: NPM_NAME, version: rootVersion }));
+  writeFileSync(join(work, "pkg.tgz"), "not a real tarball, only bytes to hash\n");
+  return { dir, bin, work, calls: join(dir, "calls.jsonl"), scenario: join(dir, "scenario.json"), output: join(dir, "github-output") };
+}
+
+/** Run a helper in the fixture. PATH is the stub directory and nothing else. */
+function runHelper(fx, helper, argv, scenario, env = {}) {
+  writeFileSync(fx.scenario, JSON.stringify(scenario));
+  const r = spawnSync(process.execPath, [helper, ...argv], {
+    cwd: fx.work,
+    encoding: "utf8",
+    env: {
+      PATH: fx.bin,
+      STUB_SCENARIO: fx.scenario,
+      STUB_CALLS: fx.calls,
+      GITHUB_OUTPUT: fx.output,
+      ...env,
+    },
+  });
+  const calls = existsSync(fx.calls) ? readFileSync(fx.calls, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+  const output = existsSync(fx.output) ? readFileSync(fx.output, "utf8") : "";
+  return { status: r.status, text: `${r.stdout}\n${r.stderr}`, calls, output, ids: calls.map((c) => c.id) };
+}
+
+const CLAWHUB_ENV = {
+  VERSION,
+  SKILL_PATH: "skills/agent-optimizer",
+  SKILL_SLUG: SLUG,
+  SKILL_NAME: "Agent Optimizer by Drakon Systems",
+  PLUGIN_PATH: "openclaw-plugin",
+  PLUGIN_OWNER: "jarvis-drakon",
+  PLUGIN_DISPLAY_NAME: "Agent Optimizer by Drakon Systems",
+  PLUGIN_TOPICS: "audit,security",
+  GITHUB_REPOSITORY: "Drakon-Systems-Ltd/agent-optimizer",
+  SOURCE_COMMIT: COMMIT,
+  WAIT_TIMEOUT_SECONDS: "1",
+  POLL_SECONDS: "0",
+};
+const publishClawhub = (fx, scenario, env = {}) => runHelper(fx, CLAWHUB_HELPER, ["publish"], scenario, { ...CLAWHUB_ENV, ...env });
+
+const json = (v) => `${JSON.stringify(v, null, 2)}\n`;
+const ok = (v) => [{ exit: 0, stdout: json(v) }];
+const fails = (stderr) => [{ exit: 1, stderr: `${stderr}\n` }];
+
+const skillPublished = ok({ status: "published", slug: SLUG, version: VERSION, publicationStatus: "published" });
+const pluginPublished = ok({ status: "published", name: PLUGIN, version: VERSION, publicationStatus: "published" });
+// What clawhub 0.27.0 prints, with exit 0, while security scans are still running.
+const skillPending = ok({ status: "pending-publication", slug: SLUG, version: VERSION, publicationStatus: "pending", attemptId: "att_1" });
+const pluginPending = ok({ status: "pending-publication", name: PLUGIN, version: VERSION, publicationStatus: "pending", attemptId: "att_2" });
+const skillStage = (stage, version = VERSION, slug = SLUG) => ({ exit: 0, stdout: json({ skill: { slug, displayName: "x" }, publication: { version, stage, retrying: false, updatedAt: 1 } }) });
+const packageState = (state, extra = {}, version = VERSION, name = PLUGIN) => ({ exit: 0, stdout: json({ name, version, state, ...extra }) });
+
+const saysPublished = (text, kind) => new RegExp(`==> ${kind} \\S+ published`).test(text);
+
+// ------------------------------------------------------------------ F1: tag
+
+for (const [label, helper] of [["clawhub", CLAWHUB_HELPER], ["npm", NPM_HELPER]]) {
+  test(`${label} resolve-tag: a release tag is used as is`, () => {
+    const r = runHelper(fixture(), helper, ["resolve-tag"], {}, { RELEASE_TAG: "v0.17.1", INPUT_VERSION: "" });
+    assert.equal(r.status, 0, r.text);
+    assert.equal(r.output, "tag=v0.17.1\nversion=0.17.1\n");
+  });
+
+  test(`${label} resolve-tag: a dispatch version becomes v<version>`, () => {
+    for (const input of ["0.17.1", "v0.17.1", "1.0.0-rc.1"]) {
+      const r = runHelper(fixture(), helper, ["resolve-tag"], {}, { RELEASE_TAG: "", INPUT_VERSION: input });
+      assert.equal(r.status, 0, r.text);
+      assert.match(r.output, new RegExp(`^tag=v${input.replace(/^v/, "").replaceAll(".", "\\.")}\\n`));
+    }
+  });
+
+  test(`${label} resolve-tag: no version, or a non-semver one, is refused (no git-describe fallback)`, () => {
+    const bad = [
+      { RELEASE_TAG: "", INPUT_VERSION: "" },
+      { RELEASE_TAG: "", INPUT_VERSION: "latest" },
+      { RELEASE_TAG: "", INPUT_VERSION: "0.17" },
+      { RELEASE_TAG: "", INPUT_VERSION: "0.17.1\nv9.9.9" },
+      { RELEASE_TAG: "", INPUT_VERSION: "0.17.1 --tag x" },
+      { RELEASE_TAG: "main", INPUT_VERSION: "0.17.1" },
+      { RELEASE_TAG: "v0.17.1\n", INPUT_VERSION: "" },
+    ];
+    for (const env of bad) {
+      const r = runHelper(fixture(), helper, ["resolve-tag"], {}, env);
+      assert.equal(r.status, 1, `${JSON.stringify(env)} -> ${r.text}`);
+      assert.match(r.text, /Refusing/);
+      assert.equal(r.output, "", "no step output on refusal");
+    }
+  });
+}
+
+// ------------------------------------------------- F1: manifests == version
+
+test("clawhub verify-versions: three matching manifests pass", () => {
+  const r = runHelper(fixture(), CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
+  assert.equal(r.status, 0, r.text);
+});
+
+test("clawhub publish: a manifest that disagrees with the version is refused before any clawhub call", () => {
+  for (const drift of [{ skillVersion: "0.17.0" }, { pluginVersion: "0.17.0" }, { manifestVersion: "0.17.0" }]) {
+    const fx = fixture(drift);
+    const verify = runHelper(fx, CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
+    assert.equal(verify.status, 1, verify.text);
+    assert.match(verify.text, /version mismatch/);
+    const r = publishClawhub(fx, { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPublished });
+    assert.equal(r.status, 1, r.text);
+    assert.match(r.text, /version mismatch.*Nothing was published/s);
+    assert.deepEqual(r.calls, [], "clawhub must not be called");
+  }
+});
+
+test("clawhub publish: files are published as tagged (nothing rewritten) and --source-commit is the checked-out commit", () => {
+  const fx = fixture();
+  const before = readFileSync(join(fx.work, "skills", "agent-optimizer", "SKILL.md"), "utf8");
+  const r = publishClawhub(fx, { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPublished }, { GITHUB_SHA: "f".repeat(40) });
+  assert.equal(r.status, 0, r.text);
+  assert.deepEqual(r.ids, ["clawhub skill publish", "clawhub package publish"]);
+  const skillArgs = r.calls[0].args;
+  assert.equal(skillArgs[skillArgs.indexOf("--source-commit") + 1], COMMIT);
+  assert.equal(skillArgs[skillArgs.indexOf("--version") + 1], VERSION);
+  const pluginArgs = r.calls[1].args;
+  assert.ok(pluginArgs.includes("--wait"), "plugin publish waits for publication");
+  assert.equal(pluginArgs[pluginArgs.indexOf("--wait-timeout") + 1], "1");
+  assert.equal(readFileSync(join(fx.work, "skills", "agent-optimizer", "SKILL.md"), "utf8"), before);
+  assert.ok(saysPublished(r.text, "skill") && saysPublished(r.text, "plugin"));
+  assert.match(r.text, /ClawHub publish complete/);
+});
+
+test("clawhub publish: SOURCE_COMMIT must be a full SHA", () => {
+  const r = publishClawhub(fixture(), {}, { SOURCE_COMMIT: "v0.17.1" });
+  assert.equal(r.status, 1, r.text);
+  assert.deepEqual(r.calls, []);
+});
+
+// ------------------------------------------ F2: "published" means published
+
+test("clawhub publish: pending output with exit 0 is not 'published' (skill)", () => {
+  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("pending_checks")] });
+  assert.equal(r.status, 2, r.text);
+  assert.ok(!saysPublished(r.text, "skill"), r.text);
+  assert.doesNotMatch(r.text, /publish complete|publish failed/);
+  assert.match(r.text, /still pending/);
+  assert.ok(!r.ids.includes("clawhub package publish"), "the plugin is not attempted after a pending skill");
+});
+
+test("clawhub publish: pending output with exit 0 is not 'published' (plugin)", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPublished,
+    "clawhub package publish": pluginPending,
+    "clawhub package publication": [packageState("pending", { stage: "checks", attemptId: "att_2" })],
+  });
+  assert.equal(r.status, 2, r.text);
+  assert.ok(saysPublished(r.text, "skill"));
+  assert.ok(!saysPublished(r.text, "plugin"), r.text);
+  assert.doesNotMatch(r.text, /publish complete|publish failed/);
+  assert.match(r.text, /plugin \S+ is still pending/);
+});
+
+test("clawhub publish: exit 0 with no publication status at all is not 'published' either", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": [{ exit: 0, stdout: "Update submitted; publication status was not reported.\n" }],
+    "clawhub skill publication": fails("Skill not found or unavailable to this account."),
+  });
+  assert.equal(r.status, 1, r.text);
+  assert.ok(!saysPublished(r.text, "skill"), r.text);
+  assert.match(r.text, /could not be confirmed as published/);
+});
+
+test("clawhub publish: a pending skill that the registry then reports published goes on to the plugin", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("pending_checks"), skillStage("finalizing"), skillStage("published")],
+    "clawhub package publish": pluginPublished,
+  });
+  assert.equal(r.status, 0, r.text);
+  assert.equal(r.ids.filter((id) => id === "clawhub skill publication").length, 3);
+  assert.match(r.text, /==> skill \S+ published \(read-back: stage published\)/);
+});
+
+test("clawhub publish: a pending skill whose checks then fail is red, not pending", () => {
+  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("pending_checks"), skillStage("blocked")] });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /was not published \(read-back: stage blocked\)/);
+});
+
+test("clawhub publish: the CLI's own wait timing out is 'pending', not 'failed' and not 'published'", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPublished,
+    "clawhub package publish": fails(`Error: Timed out after 1s waiting for ClawHub to publish ${PLUGIN}@${VERSION}. Attempt att_2 is still pending.`),
+    "clawhub package publication": [packageState("pending", { stage: "checks", attemptId: "att_2" })],
+  });
+  assert.equal(r.status, 2, r.text);
+  assert.ok(!saysPublished(r.text, "plugin"));
+  assert.doesNotMatch(r.text, /==> plugin .* publish failed/);
+  assert.match(r.text, /==> plugin \S+ is still pending/);
+});
+
+// --------------------------------------- F3: skip only on a confirmed match
+
+test("clawhub publish: 'publisher name already exists under another account' fails", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPublished,
+    "clawhub package publish": fails("Error: publisher name already exists under another account"),
+    "clawhub package publication": [packageState("absent")],
+  });
+  assert.equal(r.status, 1, r.text);
+  assert.doesNotMatch(r.text, /skipping|publish complete/);
+  assert.match(r.text, /==> plugin \S+ publish failed \(read-back: state absent\)/);
+});
+
+test("clawhub publish: 'already exists' text with no confirming read-back fails (skill)", () => {
+  for (const readBack of [
+    fails("Skill not found or unavailable to this account."),
+    [skillStage("published", "0.17.0")], // another version
+    [skillStage("published", VERSION, "someone-elses-skill")], // another slug
+    [{ exit: 0, stdout: "Published\n" }], // not a JSON read-back
+  ]) {
+    const r = publishClawhub(fixture(), { "clawhub skill publish": fails("Error: Version already exists"), "clawhub skill publication": readBack });
+    assert.equal(r.status, 1, r.text);
+    assert.doesNotMatch(r.text, /skipping/);
+    assert.ok(!r.ids.includes("clawhub package publish"));
+  }
+});
+
+test("clawhub publish: a confirmed same-version read-back skips (skill and plugin)", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": fails("Error: Version already exists"),
+    "clawhub skill publication": [skillStage("published")],
+    "clawhub package publish": fails("Error: Version already exists"),
+    "clawhub package publication": [packageState("published")],
+  });
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /==> skill \S+ is already on ClawHub \(read-back: stage published\); skipping/);
+  assert.match(r.text, /==> plugin \S+ is already on ClawHub \(read-back: state published\); skipping/);
+  const readBack = r.calls.find((c) => c.id === "clawhub package publication").args;
+  assert.deepEqual(readBack.slice(2), [PLUGIN, "--version", VERSION, "--json"]);
+});
+
+test("clawhub publish: a read-back for another package or version never skips (plugin)", () => {
+  for (const readBack of [[packageState("published", {}, "0.17.0")], [packageState("published", {}, VERSION, "@other/plugin")]]) {
+    const r = publishClawhub(fixture(), {
+      "clawhub skill publish": skillPublished,
+      "clawhub package publish": fails("Error: Version already exists"),
+      "clawhub package publication": readBack,
+    });
+    assert.equal(r.status, 1, r.text);
+    assert.doesNotMatch(r.text, /skipping/);
+  }
+});
+
+test("clawhub publish: a network timeout fails", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": fails("Error: Publish (files 3/3): network timeout (ETIMEDOUT)"),
+    "clawhub skill publication": fails("Error: network timeout (ETIMEDOUT)"),
+  });
+  assert.equal(r.status, 1, r.text);
+  assert.doesNotMatch(r.text, /skipping|still pending/);
+  assert.ok(!saysPublished(r.text, "skill"));
+  assert.match(r.text, /==> skill \S+ publish failed \(read-back: read-back command failed\)/);
+});
+
+// ------------------------------------------------- F4: npm probe and retry
+
+const NPM_ENV = { PROBE_RETRY_DELAY_SECONDS: "0" };
+const e404 = { exit: 1, stdout: json({ error: { code: "E404", summary: `No match found for version ${VERSION}` } }), stderr: "npm error code E404\n" };
+const transport = { exit: 1, stdout: json({ error: { code: "ETIMEDOUT", summary: "request to https://registry.npmjs.org failed" } }), stderr: "npm error code ETIMEDOUT\n" };
+const found = (value) => ({ exit: 0, stdout: `${JSON.stringify(value)}\n` });
+const fixtureIntegrity = (fx) => `sha512-${createHash("sha512").update(readFileSync(join(fx.work, "pkg.tgz"))).digest("base64")}`;
+
+test("npm probe: found means skip", () => {
+  const r = runHelper(fixture(), NPM_HELPER, ["probe"], { "npm view version": [found(VERSION)] }, NPM_ENV);
+  assert.equal(r.status, 0, r.text);
+  assert.equal(r.output, "skip=true\n");
+});
+
+test("npm probe: a clean E404 means publish", () => {
+  const r = runHelper(fixture(), NPM_HELPER, ["probe"], { "npm view version": [e404] }, NPM_ENV);
+  assert.equal(r.status, 0, r.text);
+  assert.equal(r.output, "skip=false\n");
+  assert.equal(r.calls.length, 1, "a clean not-found is not retried");
+  assert.deepEqual(r.calls[0].args, ["view", `${NPM_NAME}@${VERSION}`, "version", "--json"]);
+});
+
+test("npm probe: a transport error does not become 'absent'", () => {
+  for (const answer of [transport, { exit: 1, stderr: "npm error network socket hang up\n" }, { exit: 0, stdout: "" }, { exit: 0, stdout: "<html>502 Bad Gateway</html>" }]) {
+    const r = runHelper(fixture(), NPM_HELPER, ["probe"], { "npm view version": [answer] }, NPM_ENV);
+    assert.equal(r.status, 1, r.text);
+    assert.equal(r.output, "", "no skip output: the job stops before the build");
+    assert.equal(r.calls.length, 3, "bounded retry: 3 tries");
+    assert.match(r.text, /Not treating that as absent/);
+  }
+});
+
+test("npm probe: a transient error is retried and then answers", () => {
+  const present = runHelper(fixture(), NPM_HELPER, ["probe"], { "npm view version": [transport, found(VERSION)] }, NPM_ENV);
+  assert.equal(present.status, 0, present.text);
+  assert.equal(present.output, "skip=true\n");
+  const absent = runHelper(fixture(), NPM_HELPER, ["probe"], { "npm view version": [transport, transport, e404] }, NPM_ENV);
+  assert.equal(absent.status, 0, absent.text);
+  assert.equal(absent.output, "skip=false\n");
+});
+
+test("npm publish: success is green and publishes exactly the given tarball", () => {
+  const r = runHelper(fixture(), NPM_HELPER, ["publish", "pkg.tgz"], { "npm publish": [{ exit: 0 }] }, NPM_ENV);
+  assert.equal(r.status, 0, r.text);
+  assert.deepEqual(r.calls.map((c) => c.args), [["publish", "pkg.tgz", "--access", "public"]]);
+});
+
+test("npm publish: a duplicate on publish with matching integrity goes green", () => {
+  const fx = fixture();
+  const r = runHelper(fx, NPM_HELPER, ["publish", "pkg.tgz"], {
+    "npm publish": [{ exit: 1, stderr: "npm error code E403\nnpm error 403 You cannot publish over the previously published versions\n" }],
+    "npm view dist.integrity": [found(fixtureIntegrity(fx))],
+  }, NPM_ENV);
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /already published, same artifact/);
+});
+
+test("npm publish: a duplicate on publish with differing integrity goes red", () => {
+  const r = runHelper(fixture(), NPM_HELPER, ["publish", "pkg.tgz"], {
+    "npm publish": [{ exit: 1, stderr: "npm error code E403\nnpm error 403 You cannot publish over the previously published versions\n" }],
+    "npm view dist.integrity": [found("sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==")],
+  }, NPM_ENV);
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /DIFFERENT artifact/);
+  assert.doesNotMatch(r.text, /same artifact/);
+});
+
+test("npm publish: a failed publish with the version absent, or the registry unreadable, goes red and says which", () => {
+  const absent = runHelper(fixture(), NPM_HELPER, ["publish", "pkg.tgz"], { "npm publish": [{ exit: 1, stderr: "npm error code E500\n" }], "npm view dist.integrity": [e404] }, NPM_ENV);
+  assert.equal(absent.status, 1, absent.text);
+  assert.match(absent.text, /ABSENT from npm/);
+  const unreadable = runHelper(fixture(), NPM_HELPER, ["publish", "pkg.tgz"], { "npm publish": [{ exit: 1, stderr: "npm error code E500\n" }], "npm view dist.integrity": [transport] }, NPM_ENV);
+  assert.equal(unreadable.status, 1, unreadable.text);
+  assert.match(unreadable.text, /could not be read back/);
+});
+
+// --------------------------------------- the workflows run these helpers
+
+const workflow = (name) => readFileSync(join(repoRoot, ".github", "workflows", name), "utf8");
+/** Workflow text without YAML comments, so prose cannot satisfy or trip a check. */
+const code = (name) => workflow(name).split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+
+test("clawhub-publish.yml: builds the tag it names, with the helper from the workflow's own commit", () => {
+  const y = code("clawhub-publish.yml");
+  assert.match(y, /version:\n\s+description: .*\n\s+required: true/);
+  assert.match(y, /ref: \$\{\{ github\.workflow_sha \}\}/);
+  assert.match(y, /ref: refs\/tags\/\$\{\{ steps\.tag\.outputs\.tag \}\}/);
+  assert.equal((y.match(/persist-credentials: false/g) ?? []).length, 2, "both checkouts drop credentials");
+  assert.match(y, /node "\$PUBLISH_TOOLS\/clawhub-publish\.mjs" resolve-tag/);
+  assert.match(y, /node "\$PUBLISH_TOOLS\/clawhub-publish\.mjs" verify-versions/);
+  assert.match(y, /node "\$PUBLISH_TOOLS\/clawhub-publish\.mjs" publish/);
+  assert.match(y, /SOURCE_COMMIT=\$\(git rev-parse HEAD\)/);
+  assert.match(y, /npm i -g clawhub@0\.27\.0\n/);
+  assert.match(y, /timeout-minutes: \d+/);
+  for (const gone of ["git describe", "GITHUB_SHA", "sed -i", "already exists", "writeFileSync", "clawhub --no-input"]) {
+    assert.ok(!y.includes(gone), `${gone} must not be in clawhub-publish.yml`);
+  }
+  assert.ok(y.indexOf("github.workflow_sha") < y.indexOf("refs/tags/"), "helper is taken before the tag is checked out");
+  assert.doesNotMatch(y, /node (\.\/)?scripts\/ci\/(clawhub|npm)-publish/, "the helper is never run from the tag checkout");
+});
+
+test("npm-publish.yml: probe and publish go through the helper from the workflow's own commit", () => {
+  const y = code("npm-publish.yml");
+  assert.match(y, /ref: \$\{\{ github\.workflow_sha \}\}/);
+  assert.match(y, /ref: refs\/tags\/\$\{\{ steps\.tag\.outputs\.tag \}\}/);
+  assert.equal((y.match(/persist-credentials: false/g) ?? []).length, 2);
+  assert.match(y, /node "\$PUBLISH_TOOLS\/npm-publish\.mjs" resolve-tag/);
+  assert.match(y, /node "\$PUBLISH_TOOLS\/npm-publish\.mjs" probe/);
+  assert.match(y, /node "\$PUBLISH_TOOLS\/npm-publish\.mjs" publish "\$TGZ"/);
+  assert.doesNotMatch(y, /npm (publish|view) /, "no inline npm publish or npm view");
+  assert.ok(y.indexOf("github.workflow_sha") < y.indexOf("refs/tags/"));
+  assert.doesNotMatch(y, /node (\.\/)?scripts\/ci\/(clawhub|npm)-publish/);
+  assert.doesNotMatch(y, /\n\s+environment:/, "npm's trusted publisher names this workflow with no environment");
+});
+
+test("ci.yml runs these tests", () => {
+  assert.match(code("ci.yml"), /node --test scripts\/ci\/publish-workflows\.test\.mjs/);
+});
