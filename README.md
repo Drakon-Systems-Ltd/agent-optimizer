@@ -11,7 +11,7 @@ Audit, optimize, and secure your OpenClaw deployment. One install, one command, 
 
 **Free to install. Free to audit. Pay only when you want auto-fix.**
 
-**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** 29 auditor modules, 896 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
+**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** Auditor modules grouped by platform (OpenClaw, Hermes Agent, Claude Code — see [What It Audits](#what-it-audits)), 896 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
 
 ## Install
 
@@ -133,6 +133,10 @@ The free audit shows every issue and every fix instruction. A license lets the C
 
 ## What It Audits
 
+`agent-optimizer audit` runs a separate set of auditor modules for each platform it detects: OpenClaw, Hermes Agent (read-only) and Claude Code. The groups are listed separately below; the `scan` command is a separate command, not an audit module, and is described after them.
+
+### OpenClaw auditors
+
 | Auditor | Checks |
 |---------|--------|
 | **Model Config** | Primary model, fallback diversity, cross-provider redundancy, thinkingDefault, legacy alias detection, thinking mode compatibility, unknown keys |
@@ -141,16 +145,17 @@ The free audit shows every issue and every fix instruction. A license lets the C
 | **Token Efficiency** | Context window sizing, heartbeat frequency, subagent concurrency, compaction, pruning |
 | **Cache Efficiency** | cacheRetention config, heartbeat vs cache TTL alignment, lightContext, compaction model cost |
 | **Bootstrap Files** | Per-file size vs 20K limit, total vs 150K budget, truncation warnings, missing SOUL/IDENTITY |
-| **Security Scanner** | 28 patterns: billing, injection, obfuscation, exfiltration. Per-skill scoring. Provenance detection |
 | **Plugins** | Stale installs, allowlist gaps, orphaned entries, bundled plugin recognition (memory-wiki, dreaming, active-memory, etc.) |
 | **Legacy Overrides** | Codex transport override, hardcoded API keys in models.json, allowPrivateNetwork validation |
+| **Legacy Config** | Legacy config keys (`legacy-config-keys`) |
+| **Config Includes** | `$include` resolution |
 | **Tool Permissions** | Allow/deny conflicts, elevated channel restrictions |
 | **Provider Failover** | Chain depth, provider diversity, auth coverage, cost escalation, latency risk |
 | **Channel Security** | DM/group policies, allowlist gaps, mutable ID warnings |
 | **Memory Search** | Embedding provider, hybrid search weights, embedding cache, sqlite-vec acceleration, dreaming, active memory, QMD backend |
 | **Local Models** | localModelLean recommendation, context window vs model capacity, compaction reserve overflow, subagent/heartbeat limits, fallback resilience |
 | **Hooks Deprecations** | Flags legacy `hooks.internal.handlers[]` array format and the deprecated `before_agent_start` event |
-| **Hook Events** | Validates hook event names against the current internal-hook registry (v2026.9) — typos that would silently never fire are caught at audit time |
+| **Hook Events** | Validates hook event names against the current internal-hook registry (v2026.9) — typos that would silently never fire are caught at audit time. Recognises `session:auto-reset` plus the v2026.6 events `command`, `session:patch`, `gateway:shutdown`, `gateway:pre-restart` and bare event types |
 | **Config Patch Usage** | Scans hooks and agent `tool.alsoAllow` for `config.patch` / `config.apply` references that v2026.4.23 fails closed on |
 | **Dreaming Cron** | Reads `~/.openclaw/cron/jobs.json` and flags stale main-session dreaming jobs (v2026.4.23 decoupled dreaming from heartbeat) |
 | **Pairing CIDRs** | Validates `gateway.nodes.pairing.autoApproveCidrs` — flags `0.0.0.0/0`, public ranges, and overly wide private ranges that would auto-approve untrusted nodes |
@@ -159,8 +164,11 @@ The free audit shows every issue and every fix instruction. A license lets the C
 | **Tools / byProvider** | Unknown profile names (`minimal` / `coding` / `default`), allow/deny conflicts per provider, empty provider keys |
 | **Compaction Engine** | Flags deprecated `compaction.provider: "lossless-claw"` (migrate to `plugins.slots.contextEngine`); warns when `doctor --fix` would refuse auto-migration |
 | **Vision Models** | Validates `agents.defaults.imageModel` + `tools.media.image.models` ref shape (`provider/model`); redundancy between the two knobs |
-| **Hook Events** | Recognises the v2026.9 registry: `session:auto-reset` plus the v2026.6 events `command`, `session:patch`, `gateway:shutdown`, `gateway:pre-restart` and bare event types |
 | **Security Advisories** | Version-aware checks against 73 known issues from v2026.4.12–2026.11.4, every one of the September 2026 GHSA batch keyed by its GHSA id (config.patch bypass, Control UI token disclosure, DOMPurify XSS, SecretRef exposure, Codex per-chat policy, browser CDP DNS pinning, iOS TLS pin enforcement, and more) |
+
+### Hermes Agent auditors (read-only)
+
+When a Hermes Agent install is detected, `audit` also runs a separate group of Hermes auditors — config auditors (token efficiency supplies both Caching and Compression) plus Hermes Auth. They are counted separately from the OpenClaw and Claude Code groups.
 
 ### Claude Code auditors (new in v0.11.0)
 
@@ -170,6 +178,10 @@ The free audit shows every issue and every fix instruction. A license lets the C
 | **Settings Hooks** | Unknown event names, hook count per event, missing/excessive timeouts, invalid matcher regex, empty hook blocks |
 | **MCP Servers** | Server count, missing `type`/`command`/`url`, unknown server types, empty env blocks |
 | **Memory Files** | CLAUDE.md size budget (user + project scope), drift between scopes, broken `@-imports` |
+
+### Security scan (`scan` command)
+
+`agent-optimizer scan` is a separate command, not one of the `audit` modules. It checks workspace skills, hooks and extensions against 28 patterns: billing, injection, obfuscation, exfiltration. Per-skill scoring. Provenance detection.
 
 ## Auto-Fix (`audit --fix`)
 
