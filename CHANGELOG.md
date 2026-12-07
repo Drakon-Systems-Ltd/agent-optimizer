@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1]
+
+### Documentation
+
+- Grouped the README auditor inventory by platform instead of giving a single aggregate (#36).
+
 ## [0.17.0]
 
 Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
