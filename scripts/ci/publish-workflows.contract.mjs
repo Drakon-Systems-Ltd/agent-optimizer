@@ -611,6 +611,189 @@ test("clawhub publish: after a failed publish command a lost read-back is retrie
   assert.match(absent.text, /==> plugin \S+ publish failed \(read-back: state absent\)/);
 });
 
+// ------- Successor to #39, S1: the direct publish answer counts only when it
+// names this artifact and this version. One that does not decides nothing.
+
+const count = (r, id) => r.ids.filter((x) => x === id).length;
+const directPublished = (text, kind) => new RegExp(`==> ${kind} \\S+ published\\.`).test(text);
+const NOT_NAMED = /the publish response did not name this artifact and version/;
+// Each answer is what a publish could print with exit 0, about something else.
+const otherSkillAnswers = [
+  ["another version", { slug: SLUG, version: "0.17.0" }],
+  ["another slug", { slug: "someone-elses-skill", version: VERSION }],
+  ["no version", { slug: SLUG }],
+  ["no slug", { version: VERSION }],
+  ["a version that is not a string", { slug: SLUG, version: 0.17 }],
+  ["a slug that is a list holding the slug", { slug: [SLUG], version: VERSION }],
+  ["a longer version with this one as its start", { slug: SLUG, version: `${VERSION}-rc.1` }],
+];
+const otherPluginAnswers = [
+  ["another name", { name: "@someone/else", version: VERSION }],
+  ["another version", { name: PLUGIN, version: "0.17.0" }],
+  ["no name", { version: VERSION }],
+  ["no version", { name: PLUGIN }],
+  ["the skill's slug field instead of a name", { slug: PLUGIN, version: VERSION }],
+  ["a version that is not a string", { name: PLUGIN, version: 0.17 }],
+  ["a name that is a list holding the name", { name: [PLUGIN], version: VERSION }],
+  ["a longer version with this one as its start", { name: PLUGIN, version: `${VERSION}-rc.1` }],
+];
+// Exit 0 with JSON that is not an object. Nothing in it can name an artifact.
+const notAnObject = (matching) => [
+  ["null", null],
+  ["a list holding an answer that would match", [matching]],
+  ["a bare string", "published"],
+];
+
+for (const [what, fields] of otherSkillAnswers) {
+  test(`clawhub publish: a direct 'published' that does not name this skill and version is not counted; one read-back decides (${what})`, () => {
+    const direct = ok({ status: "published", ...fields, publicationStatus: "published" });
+    const green = publishClawhub(fixture(), { "clawhub skill publish": direct, "clawhub skill publication": [skillStage("published")], "clawhub package publish": pluginPublished });
+    assert.equal(green.status, 0, green.text);
+    assert.ok(!directPublished(green.text, "skill"), "no 'published' line from the direct answer");
+    assert.match(green.text, NOT_NAMED);
+    assert.match(green.text, /==> skill \S+ published \(read-back: stage published\)/);
+    assert.equal(count(green, "clawhub skill publication"), 1, "one read-back");
+
+    const red = publishClawhub(fixture(), { "clawhub skill publish": direct, "clawhub skill publication": [skillStage("blocked")], "clawhub package publish": pluginPublished });
+    assert.equal(red.status, 1, red.text);
+    assert.ok(!saysPublished(red.text, "skill"), red.text);
+    assert.match(red.text, /==> skill \S+ was not published \(read-back: stage blocked\)/);
+    assert.equal(count(red, "clawhub skill publication"), 1, "one read-back");
+    assert.ok(!red.ids.includes("clawhub package publish"), "the plugin is not submitted after a failed skill");
+  });
+
+  test(`clawhub publish: a direct 'pending' that does not name this skill and version is not a known pending state; lost read-backs end red (1), not pending (2) (${what})`, () => {
+    const r = publishClawhub(fixture(), {
+      "clawhub skill publish": ok({ status: "pending-publication", ...fields, publicationStatus: "pending", attemptId: "att_1" }),
+      "clawhub skill publication": fails("Error: network timeout (ETIMEDOUT)"),
+      "clawhub package publish": pluginPublished,
+    });
+    assert.equal(r.status, 1, r.text);
+    assert.match(r.text, NOT_NAMED);
+    assert.match(r.text, /==> skill \S+ could not be confirmed as published/);
+    assert.doesNotMatch(r.text, /last confirmed pending|still pending/);
+    assert.ok(!r.ids.includes("clawhub package publish"), "the plugin is not submitted after an unconfirmed skill");
+  });
+}
+
+for (const [what, fields] of otherPluginAnswers) {
+  test(`clawhub publish: a direct 'published' that does not name this plugin and version is not counted; one read-back decides (${what})`, () => {
+    const direct = ok({ status: "published", ...fields, publicationStatus: "published" });
+    const green = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": direct, "clawhub package publication": [packageState("published")] });
+    assert.equal(green.status, 0, green.text);
+    assert.ok(!directPublished(green.text, "plugin"), "no 'published' line from the direct answer");
+    assert.match(green.text, NOT_NAMED);
+    assert.match(green.text, /==> plugin \S+ published \(read-back: state published\)/);
+    assert.equal(count(green, "clawhub package publication"), 1, "one read-back");
+
+    const red = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": direct, "clawhub package publication": [packageState("absent")] });
+    assert.equal(red.status, 1, red.text);
+    assert.ok(!saysPublished(red.text, "plugin"), red.text);
+    assert.match(red.text, /==> plugin \S+ was not published \(read-back: state absent\)/);
+    assert.doesNotMatch(red.text, /publish complete/);
+    assert.equal(count(red, "clawhub package publication"), 1, "one read-back");
+  });
+
+  test(`clawhub publish: a direct 'pending' that does not name this plugin and version is not a known pending state; a lost read-back ends red (1), not pending (2) (${what})`, () => {
+    const r = publishClawhub(fixture(), {
+      "clawhub skill publish": skillPublished,
+      "clawhub package publish": ok({ status: "pending-publication", ...fields, publicationStatus: "pending", attemptId: "att_2" }),
+      "clawhub package publication": fails("Error: network timeout (ETIMEDOUT)"),
+    });
+    assert.equal(r.status, 1, r.text);
+    assert.match(r.text, NOT_NAMED);
+    assert.match(r.text, /==> plugin \S+ could not be confirmed as published/);
+    assert.doesNotMatch(r.text, /last confirmed pending|still pending|publish complete/);
+  });
+}
+
+for (const [what, value] of notAnObject({ status: "published", slug: SLUG, version: VERSION, publicationStatus: "published" })) {
+  test(`clawhub publish: a skill publish answer that is not a JSON object is not counted; one read-back decides (${what})`, () => {
+    const green = publishClawhub(fixture(), { "clawhub skill publish": ok(value), "clawhub skill publication": [skillStage("published")], "clawhub package publish": pluginPublished });
+    assert.equal(green.status, 0, green.text);
+    assert.ok(!directPublished(green.text, "skill"), green.text);
+    assert.equal(count(green, "clawhub skill publication"), 1, "one read-back");
+    const red = publishClawhub(fixture(), { "clawhub skill publish": ok(value), "clawhub skill publication": fails("Error: network timeout (ETIMEDOUT)"), "clawhub package publish": pluginPublished });
+    assert.equal(red.status, 1, red.text);
+    assert.match(red.text, /==> skill \S+ could not be confirmed as published/);
+    assert.doesNotMatch(red.text, /TypeError|last confirmed pending/);
+  });
+}
+
+for (const [what, value] of notAnObject({ status: "published", name: PLUGIN, version: VERSION, publicationStatus: "published" })) {
+  test(`clawhub publish: a plugin publish answer that is not a JSON object is not counted; one read-back decides (${what})`, () => {
+    const green = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": ok(value), "clawhub package publication": [packageState("published")] });
+    assert.equal(green.status, 0, green.text);
+    assert.ok(!directPublished(green.text, "plugin"), green.text);
+    assert.equal(count(green, "clawhub package publication"), 1, "one read-back");
+    const red = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": ok(value), "clawhub package publication": fails("Error: network timeout (ETIMEDOUT)") });
+    assert.equal(red.status, 1, red.text);
+    assert.match(red.text, /==> plugin \S+ could not be confirmed as published/);
+    assert.doesNotMatch(red.text, /TypeError|last confirmed pending|publish complete/);
+  });
+}
+
+test("clawhub publish: exit 0 with no JSON answer is logged as 'not reported', not as an answer about another artifact", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": [{ exit: 0, stdout: "Update submitted; publication status was not reported.\n" }],
+    "clawhub skill publication": [skillStage("published")],
+    "clawhub package publish": pluginPublished,
+  });
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /submitted, publication status "not reported"/);
+  assert.doesNotMatch(r.text, NOT_NAMED);
+  assert.equal(count(r, "clawhub skill publication"), 1, "one read-back");
+});
+
+test("clawhub publish: after a direct answer that is not counted, a registry read-back that says pending is still pending (2)", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": ok({ status: "published", slug: SLUG, version: "0.17.0", publicationStatus: "published" }),
+    "clawhub skill publication": [skillStage("pending_checks")],
+    "clawhub package publish": pluginPublished,
+  });
+  assert.equal(r.status, 2, r.text);
+  assert.ok(!saysPublished(r.text, "skill"), r.text);
+  assert.match(r.text, /==> skill \S+ is still pending/);
+});
+
+// Guards, green before and after S1: an answer that does name the artifact and
+// version keeps its weight.
+test("clawhub publish: a direct 'published' naming this artifact and version is taken with no read-back (skill and plugin)", () => {
+  // No read-back is scripted: the stub would exit 97 and log the call.
+  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPublished });
+  assert.equal(r.status, 0, r.text);
+  assert.deepEqual(r.ids, ["clawhub skill publish", "clawhub package publish"], "zero read-backs");
+  assert.ok(directPublished(r.text, "skill") && directPublished(r.text, "plugin"), r.text);
+  assert.doesNotMatch(r.text, NOT_NAMED);
+});
+
+test("clawhub publish: a direct 'pending' naming this artifact and version still ends pending (2) after lost read-backs (skill and plugin)", () => {
+  const lost = fails("Error: network timeout (ETIMEDOUT)");
+  const skill = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": lost, "clawhub package publish": pluginPublished });
+  assert.equal(skill.status, 2, skill.text);
+  assert.match(skill.text, /==> skill \S+ was last confirmed pending/);
+  assert.doesNotMatch(skill.text, NOT_NAMED);
+  const plugin = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPending, "clawhub package publication": lost });
+  assert.equal(plugin.status, 2, plugin.text);
+  assert.match(plugin.text, /==> plugin \S+ was last confirmed pending/);
+  assert.doesNotMatch(plugin.text, NOT_NAMED);
+});
+
+// ------- Successor to #39, S2: the pending line does not promise the outcome
+
+test("clawhub publish: a pending skill then a failed plugin ends 1, and no line says the run will end pending", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("pending_checks")],
+    "clawhub package publish": fails("Error: upload rejected"),
+    "clawhub package publication": [packageState("absent")],
+  });
+  assert.equal(r.status, 1, r.text);
+  assert.match(r.text, /The skill is pending; the plugin is still submitted\./);
+  assert.doesNotMatch(r.text, /will end pending/);
+  assert.doesNotMatch(r.text, /NOT complete|publish complete/);
+});
+
 // ---------------- #39 final repair T1: a release run is bound to the event commit
 
 const EVENT_SHA = "a".repeat(40);

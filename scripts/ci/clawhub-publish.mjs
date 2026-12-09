@@ -16,8 +16,16 @@
 //     slug/package at this exact version as published. Error text never
 //     produces a skip. The read-back carries no content hash, so the skip
 //     proves name and version, not that the registry copy equals this tag.
+//   * The publish command's own answer counts only when it carries the
+//     requested slug (skill) or name (plugin) and the requested version. In
+//     0.27.0 those fields are the CLI's statement of what it submitted (its
+//     --slug/--version, or the name and version it resolved from the plugin
+//     folder), next to the registry's publication status for that request.
+//     They are not the registry's own naming of the artifact: only a
+//     read-back gives that. An answer without them decides nothing.
 //   * A pending skill does not hold the plugin back: the plugin is still
-//     submitted and the run ends pending. A failed skill stops the run.
+//     submitted. The run then ends pending unless the plugin fails, which is
+//     red (1). A failed skill stops the run.
 //   * Once the registry has said "pending" (in the publish response or in a
 //     read-back), a later read-back that cannot be read does not turn that
 //     into "failed": the run ends pending. Only a registry answer (published,
@@ -284,6 +292,11 @@ function readBackPackage({ name, version }, timeoutMs = READBACK_TIMEOUT_MS) {
  *   args      clawhub arguments (with --json)
  *   timeoutMs bound on the publish command itself
  *   readBack  (timeoutMs) => { state, detail }
+ *   namesThis (json) => true only when the publish command's own JSON answer
+ *             names this artifact and this version, each an exact string
+ *             match. An answer that does not (a field missing, of another
+ *             type, or with another value) decides nothing: it is neither
+ *             "published" nor "pending", nor a failure. The read-back decides.
  *   waitSeconds / pollSeconds  budget for waiting on a pending version
  *   cliWaits  true when the publish command already waits (--wait): the budget
  *             then runs from the start of that command (upload included), not
@@ -297,7 +310,7 @@ function readBackPackage({ name, version }, timeoutMs = READBACK_TIMEOUT_MS) {
  * failed, timed out, or did not name this artifact). It is never taken as
  * published, and never cancels an earlier "pending".
  */
-function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds, cliWaits = false }) {
+function publishOne({ label, args, timeoutMs, readBack, namesThis, waitSeconds, pollSeconds, cliWaits = false }) {
   console.log(`--- ${label}: publishing`);
   const startedAt = Date.now();
   const r = clawhub(args, { timeoutMs });
@@ -305,15 +318,24 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
 
   if (r.status === 0) {
     const j = parseJson(r.stdout);
-    if (j?.publicationStatus === "published") {
+    // The answer's status counts only when the answer is about this artifact
+    // at this version. Otherwise it is logged and dropped, never read as a
+    // success, a pending state or a failure, and the read-back below decides.
+    const named = namesThis(j) === true;
+    const status = named ? j.publicationStatus : undefined;
+    if (status === "published") {
       console.log(`==> ${label} published.`);
       return 0;
     }
+    // No JSON object at all is a different thing to read in a log than an
+    // object about something else; neither is counted.
+    const answered = j !== null && typeof j === "object";
+    if (!named && answered) console.log(`${label}: the publish response did not name this artifact and version, so its status is not counted; reading the registry back.`);
     // Accepted but not reported as published: wait for the registry to say so.
     // The CLI's own JSON answer "pending" is a registry state, and is kept.
-    let knownPending = j?.publicationStatus === "pending";
+    let knownPending = status === "pending";
     const deadline = (cliWaits ? startedAt : Date.now()) + waitSeconds * 1000;
-    console.log(`${label}: submitted, publication status ${JSON.stringify(j?.publicationStatus ?? "not reported")}; waiting up to ${Math.max(0, Math.ceil((deadline - Date.now()) / 1000))}s.`);
+    console.log(`${label}: submitted, publication status ${JSON.stringify(named ? (status ?? "not reported") : answered ? "not counted" : "not reported")}; waiting up to ${Math.max(0, Math.ceil((deadline - Date.now()) / 1000))}s.`);
     let last;
     for (;;) {
       // The first read-back always runs, with the full read-back timeout: one
@@ -430,11 +452,12 @@ function publishAll(env = process.env) {
     ],
     timeoutMs: 300_000,
     readBack: (ms) => readBackSkill({ slug: skillSlug, version }, ms),
+    namesThis: (j) => j?.slug === skillSlug && j?.version === version,
     waitSeconds,
     pollSeconds,
   });
   if (skill !== 0 && skill !== EXIT_PENDING) return skill;
-  if (skill === EXIT_PENDING) console.log("The skill is pending; the plugin is still submitted, and this run will end pending.");
+  if (skill === EXIT_PENDING) console.log("The skill is pending; the plugin is still submitted.");
 
   const plugin = publishOne({
     label: `plugin ${pluginName}@${version}`,
@@ -452,6 +475,7 @@ function publishAll(env = process.env) {
     // The CLI enforces --wait-timeout itself; this only bounds a hung process.
     timeoutMs: (waitSeconds + 300) * 1000,
     readBack: (ms) => readBackPackage({ name: pluginName, version }, ms),
+    namesThis: (j) => j?.name === pluginName && j?.version === version,
     waitSeconds,
     pollSeconds,
     cliWaits: true,
