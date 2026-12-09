@@ -6,15 +6,18 @@
 // CLIs are not on that PATH, and the stub exits 97 on any call a test did not
 // script.
 //
-// Run: node --test scripts/ci/publish-workflows.test.mjs
+// Named *.contract.mjs, like scripts/docs-contract/, so Vitest's default glob
+// (**/*.test.*) does not collect this node:test file.
+//
+// Run: node --test scripts/ci/publish-workflows.contract.mjs
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -49,13 +52,22 @@ if (a.stderr) process.stderr.write(a.stderr);
 process.exit(a.exit ?? 0);
 `;
 
+const fixtureDirs = [];
+after(() => {
+  for (const dir of fixtureDirs) rmSync(dir, { recursive: true, force: true });
+});
+
 function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVersion = VERSION, rootVersion = VERSION } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "publish-wf-"));
+  fixtureDirs.push(dir);
   const bin = join(dir, "bin");
   const work = join(dir, "work");
   mkdirSync(bin);
   mkdirSync(join(work, "skills", "agent-optimizer"), { recursive: true });
   mkdirSync(join(work, "openclaw-plugin"));
+  // The stubs have no extension, so Node takes their module type from the
+  // nearest package.json. Pin it here; a "type": "module" above TMPDIR must not.
+  writeFileSync(join(bin, "package.json"), JSON.stringify({ type: "commonjs" }));
   for (const exe of ["clawhub", "npm"]) {
     writeFileSync(join(bin, exe), STUB);
     chmodSync(join(bin, exe), 0o755);
@@ -115,7 +127,7 @@ const pluginPublished = ok({ status: "published", name: PLUGIN, version: VERSION
 // What clawhub 0.27.0 prints, with exit 0, while security scans are still running.
 const skillPending = ok({ status: "pending-publication", slug: SLUG, version: VERSION, publicationStatus: "pending", attemptId: "att_1" });
 const pluginPending = ok({ status: "pending-publication", name: PLUGIN, version: VERSION, publicationStatus: "pending", attemptId: "att_2" });
-const skillStage = (stage, version = VERSION, slug = SLUG) => ({ exit: 0, stdout: json({ skill: { slug, displayName: "x" }, publication: { version, stage, retrying: false, updatedAt: 1 } }) });
+const skillStage = (stage, version = VERSION, slug = SLUG, retrying = false) => ({ exit: 0, stdout: json({ skill: { slug, displayName: "x" }, publication: { version, stage, retrying, updatedAt: 1 } }) });
 const packageState = (state, extra = {}, version = VERSION, name = PLUGIN) => ({ exit: 0, stdout: json({ name, version, state, ...extra }) });
 
 const saysPublished = (text, kind) => new RegExp(`==> ${kind} \\S+ published`).test(text);
@@ -201,13 +213,74 @@ test("clawhub publish: SOURCE_COMMIT must be a full SHA", () => {
 
 // ------------------------------------------ F2: "published" means published
 
-test("clawhub publish: pending output with exit 0 is not 'published' (skill)", () => {
-  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("pending_checks")] });
+test("clawhub publish: pending output with exit 0 is not 'published' (skill); the plugin is still submitted and the run ends pending", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("pending_checks")],
+    "clawhub package publish": pluginPublished,
+  });
   assert.equal(r.status, 2, r.text);
   assert.ok(!saysPublished(r.text, "skill"), r.text);
+  assert.ok(saysPublished(r.text, "plugin"), r.text);
   assert.doesNotMatch(r.text, /publish complete|publish failed/);
-  assert.match(r.text, /still pending/);
-  assert.ok(!r.ids.includes("clawhub package publish"), "the plugin is not attempted after a pending skill");
+  assert.match(r.text, /==> skill \S+ is still pending/);
+  assert.match(r.text, /NOT complete: skill still pending/);
+  assert.equal(r.ids.at(-1), "clawhub package publish", "a pending skill does not hold the plugin back");
+});
+
+test("clawhub publish: a pending skill and a failing plugin is red (1), not pending", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("pending_checks")],
+    "clawhub package publish": fails("Error: upload rejected"),
+    "clawhub package publication": [packageState("absent")],
+  });
+  assert.equal(r.status, 1, r.text);
+  assert.doesNotMatch(r.text, /publish complete/);
+});
+
+test("clawhub publish: a failed skill stops the run before the plugin", () => {
+  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("blocked")] });
+  assert.equal(r.status, 1, r.text);
+  assert.ok(!r.ids.includes("clawhub package publish"));
+});
+
+test("clawhub publish: a skill whose checks are being retried is pending, not failed", () => {
+  for (const stage of ["checks_incomplete", "checks_failed"]) {
+    const waiting = publishClawhub(fixture(), {
+      "clawhub skill publish": skillPending,
+      "clawhub skill publication": [skillStage(stage, VERSION, SLUG, true)],
+      "clawhub package publish": pluginPublished,
+    });
+    assert.equal(waiting.status, 2, waiting.text);
+    assert.doesNotMatch(waiting.text, /was not published/);
+    const final = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage(stage)] });
+    assert.equal(final.status, 1, final.text);
+    assert.match(final.text, new RegExp(`was not published \\(read-back: stage ${stage}\\)`));
+  }
+  const thenPublished = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("checks_incomplete", VERSION, SLUG, true), skillStage("published")],
+    "clawhub package publish": pluginPublished,
+  });
+  assert.equal(thenPublished.status, 0, thenPublished.text);
+});
+
+test("clawhub publish: stage 'unavailable' is neither published nor pending; it ends red as unconfirmed", () => {
+  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("unavailable")] });
+  assert.equal(r.status, 1, r.text);
+  assert.ok(!saysPublished(r.text, "skill"));
+  assert.match(r.text, /could not be confirmed as published/);
+  assert.ok(!r.ids.includes("clawhub package publish"));
+});
+
+test("clawhub publish: a missing plugin setting is refused before the skill is published", () => {
+  for (const name of ["PLUGIN_OWNER", "PLUGIN_DISPLAY_NAME", "PLUGIN_TOPICS", "SKILL_NAME", "GITHUB_REPOSITORY"]) {
+    const r = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPublished }, { [name]: "" });
+    assert.equal(r.status, 1, r.text);
+    assert.match(r.text, new RegExp(`Refusing: ${name} is not set`));
+    assert.deepEqual(r.calls, [], "clawhub must not be called");
+  }
 });
 
 test("clawhub publish: pending output with exit 0 is not 'published' (plugin)", () => {
@@ -442,5 +515,5 @@ test("npm-publish.yml: probe and publish go through the helper from the workflow
 });
 
 test("ci.yml runs these tests", () => {
-  assert.match(code("ci.yml"), /node --test scripts\/ci\/publish-workflows\.test\.mjs/);
+  assert.match(code("ci.yml"), /node --test scripts\/ci\/publish-workflows\.contract\.mjs/);
 });

@@ -9,7 +9,7 @@ name: npm publish
 # whose tags predate this file get published.
 #
 # The tag, probe and publish logic is scripts/ci/npm-publish.mjs, tested offline
-# by scripts/ci/publish-workflows.test.mjs (run in ci.yml). The job takes that
+# by scripts/ci/publish-workflows.contract.mjs (run in ci.yml). The job takes that
 # helper from the workflow's OWN commit (github.workflow_sha) before the tag is
 # checked out, so a dispatch for an older tag still runs the current logic.
 #

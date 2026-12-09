@@ -9,7 +9,7 @@ name: Publish to ClawHub
 # published by npm-publish.yml (npm trusted publishing, same release trigger).
 #
 # The logic is scripts/ci/clawhub-publish.mjs, tested offline by
-# scripts/ci/publish-workflows.test.mjs (run in ci.yml). The job takes that helper
+# scripts/ci/publish-workflows.contract.mjs (run in ci.yml). The job takes that helper
 # from the workflow's OWN commit (github.workflow_sha) before the tag is checked
 # out, so a dispatch for an older tag still runs the current logic.
 #
@@ -20,6 +20,10 @@ name: Publish to ClawHub
 #   red, exit 1  anything else. A failing publish is skipped only when a registry
 #          read-back shows this exact slug/package at this exact version as
 #          published; error text alone never produces a skip.
+# A pending skill does not hold the plugin back: the plugin is still submitted
+# and the run ends "pending". A failed skill stops the run.
+# Known limit: that skip compares name and version only. ClawHub's read-back
+# gives no content hash, so it cannot prove the registry copy equals this tag.
 #
 # Trigger note: for `release` events GitHub uses the workflow file *as it exists at
 # the commit the release tag points to*. A release whose tag predates this file will

@@ -1,6 +1,6 @@
 // npm publish logic for .github/workflows/npm-publish.yml. The workflow runs
 // this file from its own commit (see publish-common.mjs); the tests in
-// publish-workflows.test.mjs drive this same file against a stub `npm`.
+// publish-workflows.contract.mjs drive this same file against a stub `npm`.
 // It is a command, not a module: it always runs main().
 //
 //   node npm-publish.mjs resolve-tag      RELEASE_TAG / INPUT_VERSION -> tag, version

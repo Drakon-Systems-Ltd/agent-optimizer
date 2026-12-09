@@ -1,6 +1,6 @@
 // ClawHub publish logic for .github/workflows/clawhub-publish.yml. The workflow
 // runs this file from its own commit (see publish-common.mjs); the tests in
-// publish-workflows.test.mjs drive this same file against a stub `clawhub`.
+// publish-workflows.contract.mjs drive this same file against a stub `clawhub`.
 // It is a command, not a module: it always runs main().
 //
 //   node clawhub-publish.mjs resolve-tag       RELEASE_TAG / INPUT_VERSION -> tag, version
@@ -13,7 +13,10 @@
 //   * A version still in security checks is "pending": exit 2, never "published".
 //   * A failing publish is skipped only when a read-back shows this exact
 //     slug/package at this exact version as published. Error text never
-//     produces a skip.
+//     produces a skip. The read-back carries no content hash, so the skip
+//     proves name and version, not that the registry copy equals this tag.
+//   * A pending skill does not hold the plugin back: the plugin is still
+//     submitted and the run ends pending. A failed skill stops the run.
 //
 // Exit codes: 0 published or confirmed already published, 1 failed or refused,
 // 2 pending.
@@ -25,6 +28,9 @@ import { Refusal, envInt, main, parseJson, resolveTagCommand, run, sleep } from 
 const EXIT_FAILED = 1;
 const EXIT_PENDING = 2;
 
+// Skill publication stages in clawhub 0.27.0 (schema/schemaShared.js):
+// pending_checks, checks_failed, checks_incomplete, ready_to_finalize,
+// finalizing, failed, blocked, expired, unavailable, published.
 const SKILL_PENDING_STAGES = new Set(["pending_checks", "ready_to_finalize", "finalizing"]);
 
 function need(env, name) {
@@ -84,6 +90,10 @@ function readBackSkill({ slug, version }) {
   }
   if (stage === "published") return { state: "published", detail: `stage ${stage}` };
   if (SKILL_PENDING_STAGES.has(stage)) return { state: "pending", detail: `stage ${stage}` };
+  // "retrying": the registry is waiting for another check attempt on this same
+  // upload, so a checks_* stage is not final yet.
+  if (j.publication.retrying === true) return { state: "pending", detail: `stage ${stage}, retrying` };
+  if (stage === "unavailable") return { state: "unknown", detail: `stage ${stage}` };
   return { state: "failed", detail: `stage ${stage}` };
 }
 
@@ -165,10 +175,17 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
 }
 
 function publishAll(env = process.env) {
+  // Every setting is read before the first clawhub call, so a missing one
+  // cannot leave the skill published and the plugin not.
   const version = need(env, "VERSION");
   const skillPath = need(env, "SKILL_PATH");
   const skillSlug = need(env, "SKILL_SLUG");
+  const skillName = need(env, "SKILL_NAME");
   const pluginPath = need(env, "PLUGIN_PATH");
+  const pluginOwner = need(env, "PLUGIN_OWNER");
+  const pluginDisplayName = need(env, "PLUGIN_DISPLAY_NAME");
+  const pluginTopics = need(env, "PLUGIN_TOPICS");
+  const sourceRepo = need(env, "GITHUB_REPOSITORY");
   const sourceCommit = need(env, "SOURCE_COMMIT");
   if (!/^[0-9a-f]{40}$/.test(sourceCommit)) throw new Refusal("Refusing: SOURCE_COMMIT is not a full commit SHA.");
   const waitSeconds = envInt("WAIT_TIMEOUT_SECONDS", 600, env);
@@ -185,10 +202,10 @@ function publishAll(env = process.env) {
     args: [
       "skill", "publish", skillPath,
       "--slug", skillSlug,
-      "--name", need(env, "SKILL_NAME"),
+      "--name", skillName,
       "--version", version,
       "--changelog", changelog,
-      "--source-repo", need(env, "GITHUB_REPOSITORY"),
+      "--source-repo", sourceRepo,
       "--source-commit", sourceCommit,
       "--source-path", skillPath,
       "--json",
@@ -198,17 +215,18 @@ function publishAll(env = process.env) {
     waitSeconds,
     pollSeconds,
   });
-  if (skill !== 0) return skill;
+  if (skill !== 0 && skill !== EXIT_PENDING) return skill;
+  if (skill === EXIT_PENDING) console.log("The skill is pending; the plugin is still submitted, and this run will end pending.");
 
   const plugin = publishOne({
     label: `plugin ${pluginName}@${version}`,
     args: [
       "package", "publish", pluginPath,
-      "--owner", need(env, "PLUGIN_OWNER"),
-      "--display-name", need(env, "PLUGIN_DISPLAY_NAME"),
+      "--owner", pluginOwner,
+      "--display-name", pluginDisplayName,
       "--version", version,
       "--changelog", changelog,
-      "--topics", need(env, "PLUGIN_TOPICS"),
+      "--topics", pluginTopics,
       "--wait",
       "--wait-timeout", String(waitSeconds),
       "--json",
@@ -219,7 +237,12 @@ function publishAll(env = process.env) {
     waitSeconds,
     pollSeconds,
   });
-  if (plugin !== 0) return plugin;
+  if (plugin !== 0 && plugin !== EXIT_PENDING) return plugin;
+  if (skill === EXIT_PENDING || plugin === EXIT_PENDING) {
+    const which = [skill === EXIT_PENDING && "skill", plugin === EXIT_PENDING && "plugin"].filter(Boolean).join(" and ");
+    console.error(`ClawHub publish for ${version} is NOT complete: ${which} still pending. Re-run this workflow once ClawHub's checks finish.`);
+    return EXIT_PENDING;
+  }
 
   console.log(`ClawHub publish complete for ${version}: skill and plugin are published.`);
   return 0;
