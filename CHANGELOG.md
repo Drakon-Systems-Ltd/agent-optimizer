@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- Grouped the README auditor inventory by platform instead of giving a single aggregate (#36).
+- Grouped the auditor inventory in the README and ClawHub skill by platform instead of giving a single aggregate (#36).
 
 ## [0.17.0]
 
