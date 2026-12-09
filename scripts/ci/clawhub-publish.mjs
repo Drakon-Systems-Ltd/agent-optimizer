@@ -17,6 +17,15 @@
 //     proves name and version, not that the registry copy equals this tag.
 //   * A pending skill does not hold the plugin back: the plugin is still
 //     submitted and the run ends pending. A failed skill stops the run.
+//   * Once the registry has said "pending" (in the publish response or in a
+//     read-back), a later read-back that cannot be read does not turn that
+//     into "failed": the run ends pending. Only a registry answer (published,
+//     failed, absent) changes a known pending state.
+//   * A failing publish whose read-back cannot be read is "UNCONFIRMED": red,
+//     and worded apart from a publish the registry reports as failed or absent.
+//     The publish command's error text is never read, for any outcome.
+//   * The wait is a budget: no read-back retry starts after it is spent, and a
+//     retry's own timeout is cut to what is left of it.
 //
 // Exit codes: 0 published or confirmed already published, 1 failed or refused,
 // 2 pending.
@@ -41,13 +50,39 @@ function need(env, name) {
 
 // ---------------------------------------------------------------- versions
 
-/** metadata.version from SKILL.md front matter; exactly one such line allowed. */
+/**
+ * metadata.version from SKILL.md front matter. Read as text, with no YAML
+ * parser (zero dependencies), so the accepted shape is narrow on purpose and
+ * anything else is refused:
+ *   - the file's first line is "---" and a later line "---" closes the block;
+ *   - exactly one top-level "metadata:" key, written as a block mapping;
+ *   - exactly one "  version: <value>" line (two spaces) inside that mapping.
+ * A version line under any other key, or at the top level, does not count.
+ */
 function skillMetadataVersion(skillMd) {
-  const m = /^---\r?\n([\s\S]*?)\r?\n---\s*$/m.exec(skillMd);
-  if (!m) throw new Refusal("Refusing: SKILL.md has no front matter.");
-  const hits = m[1].split(/\r?\n/).filter((l) => /^ {2}version:/.test(l));
-  if (hits.length !== 1) throw new Refusal(`Refusing: expected one metadata version line in SKILL.md, found ${hits.length}.`);
-  return hits[0].replace(/^ {2}version:\s*/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
+  const lines = skillMd.split(/\r?\n/);
+  if (lines[0] !== "---") throw new Refusal("Refusing: SKILL.md has no front matter on its first line.");
+  const end = lines.findIndex((l, i) => i > 0 && /^---\s*$/.test(l));
+  if (end === -1) throw new Refusal("Refusing: SKILL.md front matter is not closed.");
+  const fm = lines.slice(1, end);
+
+  const starts = fm.flatMap((l, i) => (/^metadata\s*:/.test(l) ? [i] : []));
+  if (starts.length !== 1) throw new Refusal(`Refusing: expected one top-level metadata key in SKILL.md front matter, found ${starts.length}.`);
+  if (!/^metadata:\s*(#.*)?$/.test(fm[starts[0]])) throw new Refusal("Refusing: SKILL.md metadata is not a block mapping.");
+
+  // The mapping runs until the next line that starts in column 0 (blank lines
+  // and comment lines aside).
+  const block = [];
+  for (const l of fm.slice(starts[0] + 1)) {
+    if (/^\s*(#.*)?$/.test(l)) continue;
+    if (/^\S/.test(l)) break;
+    block.push(l);
+  }
+  const hits = block.filter((l) => /^ {2}version\s*:/.test(l));
+  if (hits.length !== 1) throw new Refusal(`Refusing: expected one metadata.version line in SKILL.md, found ${hits.length}.`);
+  const value = hits[0].replace(/^ {2}version\s*:\s*/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
+  if (value === "") throw new Refusal("Refusing: SKILL.md metadata.version is empty.");
+  return value;
 }
 
 /**
@@ -76,12 +111,17 @@ function verifyVersions({ version, skillPath, pluginPath }) {
 
 const clawhub = (args, opts) => run("clawhub", ["--no-input", ...args], opts);
 
+// Longest one read-back may take, and how many times a read-back that could
+// not be read is tried after a FAILED publish command.
+const READBACK_TIMEOUT_MS = 60_000;
+const READBACK_TRIES = 3;
+
 /**
  * Registry state of one exact skill version.
  * `clawhub skill publication` -> { skill: { slug }, publication: { version, stage } }
  */
-function readBackSkill({ slug, version }) {
-  const r = clawhub(["skill", "publication", slug, "--version", version, "--json"], { timeoutMs: 60_000 });
+function readBackSkill({ slug, version }, timeoutMs = READBACK_TIMEOUT_MS) {
+  const r = clawhub(["skill", "publication", slug, "--version", version, "--json"], { timeoutMs });
   if (r.status !== 0) return { state: "unknown", detail: "read-back command failed" };
   const j = parseJson(r.stdout);
   const stage = j?.publication?.stage;
@@ -101,8 +141,8 @@ function readBackSkill({ slug, version }) {
  * Registry state of one exact package version.
  * `clawhub package publication` -> { name, version, state, stage? }
  */
-function readBackPackage({ name, version }) {
-  const r = clawhub(["package", "publication", name, "--version", version, "--json"], { timeoutMs: 60_000 });
+function readBackPackage({ name, version }, timeoutMs = READBACK_TIMEOUT_MS) {
+  const r = clawhub(["package", "publication", name, "--version", version, "--json"], { timeoutMs });
   if (r.status !== 0) return { state: "unknown", detail: "read-back command failed" };
   const j = parseJson(r.stdout);
   if (j?.name !== name || j?.version !== version || typeof j?.state !== "string") {
@@ -120,12 +160,21 @@ function readBackPackage({ name, version }) {
  *   label     "skill drakon-agent-optimizer@0.17.1", for the log
  *   args      clawhub arguments (with --json)
  *   timeoutMs bound on the publish command itself
- *   readBack  () => { state, detail }
- *   waitSeconds / pollSeconds  bound on waiting for a pending version
+ *   readBack  (timeoutMs) => { state, detail }
+ *   waitSeconds / pollSeconds  budget for waiting on a pending version
+ *   cliWaits  true when the publish command already waits (--wait): the budget
+ *             then runs from the start of that command, not from its return
+ *
+ * Only registry answers decide. `state` is one of published, pending, failed,
+ * absent, unknown; "unknown" means the read-back could not be read (command
+ * failed, timed out, or did not name this artifact). It is never taken as
+ * published, and never cancels an earlier "pending".
  */
-function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds }) {
+function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds, cliWaits = false }) {
   console.log(`--- ${label}: publishing`);
+  const startedAt = Date.now();
   const r = clawhub(args, { timeoutMs });
+  const rerun = "It is NOT confirmed public; re-run this workflow once ClawHub's checks finish.";
 
   if (r.status === 0) {
     const j = parseJson(r.stdout);
@@ -134,11 +183,21 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
       return 0;
     }
     // Accepted but not reported as published: wait for the registry to say so.
-    console.log(`${label}: submitted, publication status ${JSON.stringify(j?.publicationStatus ?? "not reported")}; waiting up to ${waitSeconds}s.`);
-    const deadline = Date.now() + waitSeconds * 1000;
+    // The CLI's own JSON answer "pending" is a registry state, and is kept.
+    let knownPending = j?.publicationStatus === "pending";
+    const deadline = (cliWaits ? startedAt : Date.now()) + waitSeconds * 1000;
+    console.log(`${label}: submitted, publication status ${JSON.stringify(j?.publicationStatus ?? "not reported")}; waiting up to ${Math.max(0, Math.ceil((deadline - Date.now()) / 1000))}s.`);
     let last;
     for (;;) {
-      last = readBack();
+      // The first read-back always runs, with the full read-back timeout: one
+      // observation is needed to decide at all. A retry starts only while
+      // budget is left, and may not outlive it. A retry that the deadline cut
+      // off is not an observation: the one before it stands.
+      const left = deadline - Date.now();
+      if (last !== undefined && left <= 0) break;
+      const seen = readBack(last === undefined ? READBACK_TIMEOUT_MS : Math.min(READBACK_TIMEOUT_MS, left));
+      if (seen.state === "unknown" && last !== undefined && Date.now() >= deadline) break;
+      last = seen;
       if (last.state === "published") {
         console.log(`==> ${label} published (read-back: ${last.detail}).`);
         return 0;
@@ -147,28 +206,45 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
         console.error(`==> ${label} was not published (read-back: ${last.detail}).`);
         return EXIT_FAILED;
       }
-      const left = deadline - Date.now();
-      if (left <= 0) break;
-      sleep(Math.min(pollSeconds * 1000, left));
+      if (last.state === "pending") knownPending = true;
+      const rest = deadline - Date.now();
+      if (rest <= 0) break;
+      sleep(Math.min(pollSeconds * 1000, rest));
     }
-    if (last.state !== "pending") {
-      console.error(`==> ${label} could not be confirmed as published within ${waitSeconds}s (read-back: ${last.detail}).`);
-      return EXIT_FAILED;
+    if (last.state === "pending") {
+      console.error(`==> ${label} is still pending after ${waitSeconds}s (read-back: ${last.detail}). ${rerun}`);
+      return EXIT_PENDING;
     }
-    console.error(`==> ${label} is still pending after ${waitSeconds}s (read-back: ${last.detail}). It is NOT confirmed public; re-run this workflow once ClawHub's checks finish.`);
-    return EXIT_PENDING;
+    if (knownPending) {
+      console.error(`==> ${label} was last confirmed pending, and the registry could not be read after that (read-back: ${last.detail}). Treated as pending, not as failed. ${rerun}`);
+      return EXIT_PENDING;
+    }
+    console.error(`==> ${label} could not be confirmed as published within ${waitSeconds}s (read-back: ${last.detail}).`);
+    return EXIT_FAILED;
   }
 
-  // The publish command failed. Only the registry can turn that into a skip.
+  // The publish command failed. Only the registry can turn that into a skip or
+  // into "pending"; the command's own error text is not read. A read-back that
+  // cannot be read is tried again a bounded number of times.
   console.log(`${label}: publish command exited ${r.status}; reading the registry back.`);
-  const rb = readBack();
+  let rb;
+  for (let attempt = 1; ; attempt++) {
+    rb = readBack(READBACK_TIMEOUT_MS);
+    if (rb.state !== "unknown" || attempt >= READBACK_TRIES) break;
+    console.log(`${label}: read-back ${attempt}/${READBACK_TRIES} could not be read (${rb.detail}); trying again.`);
+    sleep(pollSeconds * 1000);
+  }
   if (rb.state === "published") {
     console.log(`==> ${label} is already on ClawHub (read-back: ${rb.detail}); skipping.`);
     return 0;
   }
   if (rb.state === "pending") {
-    console.error(`==> ${label} is still pending (read-back: ${rb.detail}). It is NOT confirmed public; re-run this workflow once ClawHub's checks finish.`);
+    console.error(`==> ${label} is still pending (read-back: ${rb.detail}). ${rerun}`);
     return EXIT_PENDING;
+  }
+  if (rb.state === "unknown") {
+    console.error(`==> ${label} is UNCONFIRMED: the publish command failed and the registry could not be read back in ${READBACK_TRIES} tries (read-back: ${rb.detail}). It may or may not have been submitted. Not counted as published or as pending; check ClawHub before re-running.`);
+    return EXIT_FAILED;
   }
   console.error(`==> ${label} publish failed (read-back: ${rb.detail}).`);
   return EXIT_FAILED;
@@ -211,7 +287,7 @@ function publishAll(env = process.env) {
       "--json",
     ],
     timeoutMs: 300_000,
-    readBack: () => readBackSkill({ slug: skillSlug, version }),
+    readBack: (ms) => readBackSkill({ slug: skillSlug, version }, ms),
     waitSeconds,
     pollSeconds,
   });
@@ -233,9 +309,10 @@ function publishAll(env = process.env) {
     ],
     // The CLI enforces --wait-timeout itself; this only bounds a hung process.
     timeoutMs: (waitSeconds + 300) * 1000,
-    readBack: () => readBackPackage({ name: pluginName, version }),
+    readBack: (ms) => readBackPackage({ name: pluginName, version }, ms),
     waitSeconds,
     pollSeconds,
+    cliWaits: true,
   });
   if (plugin !== 0 && plugin !== EXIT_PENDING) return plugin;
   if (skill === EXIT_PENDING || plugin === EXIT_PENDING) {

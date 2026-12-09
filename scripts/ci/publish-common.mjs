@@ -9,9 +9,17 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
-// Same shape npm-publish.yml has always enforced. JS `$` without the m flag
-// only matches at the very end of the input, so a multi-line value cannot pass.
-const TAG_RE = /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/;
+// Tag policy: v<SemVer 2.0.0 version>, with an optional pre-release and NO build
+// metadata. Numeric parts have no leading zeros and pre-release identifiers are
+// never empty, as SemVer requires. Build metadata (v1.2.3+build) is valid
+// SemVer but is refused on purpose: the tag, the manifests and the registry
+// version must be the same string, and these workflows have never published a
+// "+build" version. JS `$` without the m flag only matches at the very end of
+// the input, so a multi-line value cannot pass.
+const NUM = "(?:0|[1-9][0-9]*)";
+const PRE_ID = "(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)";
+const TAG_RE = new RegExp(`^v${NUM}\\.${NUM}\\.${NUM}(?:-${PRE_ID}(?:\\.${PRE_ID})*)?$`);
+const TAG_WITH_BUILD_RE = /^v[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*\+[0-9A-Za-z.+-]*$/;
 
 export class Refusal extends Error {}
 
@@ -29,7 +37,10 @@ export function resolveTag({ releaseTag = "", inputVersion = "" }) {
     throw new Refusal("Refusing: no release tag and no version input.");
   }
   if (!TAG_RE.test(tag)) {
-    throw new Refusal(`Refusing: ${JSON.stringify(tag)} is not a v<semver> tag.`);
+    if (TAG_WITH_BUILD_RE.test(tag)) {
+      throw new Refusal(`Refusing: ${JSON.stringify(tag)} carries build metadata ("+..."). Release tags here are v<major>.<minor>.<patch>[-prerelease] only.`);
+    }
+    throw new Refusal(`Refusing: ${JSON.stringify(tag)} is not a v<semver> tag (v<major>.<minor>.<patch>[-prerelease], no leading zeros, no empty pre-release part).`);
   }
   return { tag, version: tag.slice(1) };
 }
@@ -57,7 +68,7 @@ export function setOutput(name, value, env = process.env) {
 export function run(cmd, args, { timeoutMs = 120_000, echo = true } = {}) {
   const r = spawnSync(cmd, args, {
     encoding: "utf8",
-    timeout: timeoutMs,
+    timeout: Math.max(1, Math.ceil(timeoutMs)),
     maxBuffer: 32 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });

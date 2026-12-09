@@ -32,8 +32,10 @@ const NPM_NAME = "@drakon-systems/agent-optimizer";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
 // One stub serves as both `clawhub` and `npm`. It answers from a scenario file:
-// { "<exe> <key>": [ { exit, stdout, stderr }, ... ] }. The n-th call for a key
-// gets the n-th answer (the last one repeats). Every call is appended to a log.
+// { "<exe> <key>": [ { exit, stdout, stderr, sleepMs }, ... ] }. The n-th call
+// for a key gets the n-th answer (the last one repeats). Every call is appended
+// to a log before the answer, so a call the helper gives up on is still counted.
+// sleepMs delays the answer: a slow registry.
 const STUB = `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
@@ -47,9 +49,11 @@ fs.appendFileSync(log, JSON.stringify({ id, args }) + "\\n");
 const answers = JSON.parse(fs.readFileSync(process.env.STUB_SCENARIO, "utf8"))[id];
 if (!answers) { process.stderr.write("stub: unscripted call: " + id + "\\n"); process.exit(97); }
 const a = answers[Math.min(seen, answers.length - 1)];
-if (a.stdout) process.stdout.write(a.stdout);
-if (a.stderr) process.stderr.write(a.stderr);
-process.exit(a.exit ?? 0);
+setTimeout(() => {
+  if (a.stdout) process.stdout.write(a.stdout);
+  if (a.stderr) process.stderr.write(a.stderr);
+  process.exit(a.exit ?? 0);
+}, a.sleepMs ?? 0);
 `;
 
 const fixtureDirs = [];
@@ -57,7 +61,9 @@ after(() => {
   for (const dir of fixtureDirs) rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVersion = VERSION, rootVersion = VERSION } = {}) {
+const skillMdWith = (frontMatter) => `---\n${frontMatter}\n---\n\n# Skill\n`;
+
+function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVersion = VERSION, rootVersion = VERSION, skillMd } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "publish-wf-"));
   fixtureDirs.push(dir);
   const bin = join(dir, "bin");
@@ -74,7 +80,7 @@ function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVers
   }
   writeFileSync(
     join(work, "skills", "agent-optimizer", "SKILL.md"),
-    `---\nname: agent-optimizer\nlicense: SEE LICENSE IN LICENSE.md\nmetadata:\n  author: Drakon Systems\n  version: ${skillVersion}\n  category: devtools\n---\n\n# Skill\n`,
+    skillMd ?? skillMdWith(`name: agent-optimizer\nlicense: SEE LICENSE IN LICENSE.md\nmetadata:\n  author: Drakon Systems\n  version: ${skillVersion}\n  category: devtools`),
   );
   writeFileSync(join(work, "openclaw-plugin", "package.json"), JSON.stringify({ name: PLUGIN, version: pluginVersion }));
   writeFileSync(join(work, "openclaw-plugin", "openclaw.plugin.json"), JSON.stringify({ id: "agent-optimizer", version: manifestVersion }));
@@ -86,6 +92,7 @@ function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVers
 /** Run a helper in the fixture. PATH is the stub directory and nothing else. */
 function runHelper(fx, helper, argv, scenario, env = {}) {
   writeFileSync(fx.scenario, JSON.stringify(scenario));
+  const startedAt = Date.now();
   const r = spawnSync(process.execPath, [helper, ...argv], {
     cwd: fx.work,
     encoding: "utf8",
@@ -99,7 +106,7 @@ function runHelper(fx, helper, argv, scenario, env = {}) {
   });
   const calls = existsSync(fx.calls) ? readFileSync(fx.calls, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   const output = existsSync(fx.output) ? readFileSync(fx.output, "utf8") : "";
-  return { status: r.status, text: `${r.stdout}\n${r.stderr}`, calls, output, ids: calls.map((c) => c.id) };
+  return { status: r.status, text: `${r.stdout}\n${r.stderr}`, calls, output, ids: calls.map((c) => c.id), ms: Date.now() - startedAt };
 }
 
 const CLAWHUB_ENV = {
@@ -142,7 +149,7 @@ for (const [label, helper] of [["clawhub", CLAWHUB_HELPER], ["npm", NPM_HELPER]]
   });
 
   test(`${label} resolve-tag: a dispatch version becomes v<version>`, () => {
-    for (const input of ["0.17.1", "v0.17.1", "1.0.0-rc.1"]) {
+    for (const input of ["0.17.1", "v0.17.1", "1.0.0-rc.1", "0.0.0", "10.20.30", "1.2.3-0", "1.2.3-alpha-1.0a", "1.2.3-x.7.z.92"]) {
       const r = runHelper(fixture(), helper, ["resolve-tag"], {}, { RELEASE_TAG: "", INPUT_VERSION: input });
       assert.equal(r.status, 0, r.text);
       assert.match(r.output, new RegExp(`^tag=v${input.replace(/^v/, "").replaceAll(".", "\\.")}\\n`));
@@ -158,11 +165,34 @@ for (const [label, helper] of [["clawhub", CLAWHUB_HELPER], ["npm", NPM_HELPER]]
       { RELEASE_TAG: "", INPUT_VERSION: "0.17.1 --tag x" },
       { RELEASE_TAG: "main", INPUT_VERSION: "0.17.1" },
       { RELEASE_TAG: "v0.17.1\n", INPUT_VERSION: "" },
+      // Right shape, not SemVer: leading zeros and empty pre-release parts.
+      { RELEASE_TAG: "v01.2.3", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.02.3", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.03", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.3-a..b", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.3-", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.3-a.", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.3-.a", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.3-01", INPUT_VERSION: "" },
+      { RELEASE_TAG: "v1.2.3-rc.01", INPUT_VERSION: "" },
+      { RELEASE_TAG: "", INPUT_VERSION: "01.2.3" },
+      { RELEASE_TAG: "", INPUT_VERSION: "1.2.3-a..b" },
+      { RELEASE_TAG: "", INPUT_VERSION: "vv1.2.3" },
+      { RELEASE_TAG: "V1.2.3", INPUT_VERSION: "" },
     ];
     for (const env of bad) {
       const r = runHelper(fixture(), helper, ["resolve-tag"], {}, env);
       assert.equal(r.status, 1, `${JSON.stringify(env)} -> ${r.text}`);
       assert.match(r.text, /Refusing/);
+      assert.equal(r.output, "", "no step output on refusal");
+    }
+  });
+
+  test(`${label} resolve-tag: build metadata is valid SemVer but outside the tag policy, and is refused as such`, () => {
+    for (const env of [{ RELEASE_TAG: "v1.2.3+build", INPUT_VERSION: "" }, { RELEASE_TAG: "v1.2.3-rc.1+build.5", INPUT_VERSION: "" }, { RELEASE_TAG: "", INPUT_VERSION: "1.2.3+20261209" }]) {
+      const r = runHelper(fixture(), helper, ["resolve-tag"], {}, env);
+      assert.equal(r.status, 1, `${JSON.stringify(env)} -> ${r.text}`);
+      assert.match(r.text, /Refusing: .* carries build metadata/);
       assert.equal(r.output, "", "no step output on refusal");
     }
   });
@@ -186,6 +216,61 @@ test("clawhub publish: a manifest that disagrees with the version is refused bef
     assert.match(r.text, /version mismatch.*Nothing was published/s);
     assert.deepEqual(r.calls, [], "clawhub must not be called");
   }
+});
+
+test("clawhub verify-versions: only metadata.version counts; a version line anywhere else is refused before any clawhub call", () => {
+  const cases = [
+    ["a version under another mapping, none under metadata", skillMdWith(`name: agent-optimizer\nother:\n  version: ${VERSION}\nmetadata:\n  author: Drakon Systems`), /expected one metadata\.version line in SKILL\.md, found 0/],
+    ["a version under another mapping, a different one under metadata", skillMdWith(`name: agent-optimizer\nother:\n  version: ${VERSION}\nmetadata:\n  version: 0.17.0`), /version mismatch/],
+    ["a top-level version only", skillMdWith(`name: agent-optimizer\nversion: ${VERSION}\nmetadata:\n  author: Drakon Systems`), /found 0/],
+    ["a version nested one level too deep", skillMdWith(`name: agent-optimizer\nmetadata:\n  build:\n    version: ${VERSION}`), /found 0/],
+    ["a version inside a folded description", skillMdWith(`name: agent-optimizer\ndescription: >\n  version: ${VERSION}\nmetadata:\n  author: Drakon Systems`), /found 0/],
+    ["two metadata versions", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  version: ${VERSION}`), /found 2/],
+    ["no metadata key", skillMdWith(`name: agent-optimizer\n  version: ${VERSION}`), /expected one top-level metadata key .* found 0/],
+    ["two metadata keys", skillMdWith(`metadata:\n  version: ${VERSION}\nname: x\nmetadata:\n  author: y`), /expected one top-level metadata key .* found 2/],
+    ["metadata written inline", skillMdWith(`name: agent-optimizer\nmetadata: { version: ${VERSION} }`), /not a block mapping/],
+    ["an empty metadata version", skillMdWith("name: agent-optimizer\nmetadata:\n  version:"), /metadata\.version is empty/],
+    ["no front matter", `# Skill\n\nmetadata:\n  version: ${VERSION}\n`, /no front matter on its first line/],
+    ["front matter that starts later in the file", `# Skill\n\n---\nmetadata:\n  version: ${VERSION}\n---\n`, /no front matter on its first line/],
+    ["front matter after a blank first line", `\n---\nmetadata:\n  version: ${VERSION}\n---\n`, /no front matter on its first line/],
+    ["front matter that never closes", `---\nmetadata:\n  version: ${VERSION}\n`, /front matter is not closed/],
+    ["a metadata block after the front matter has closed", `---\nname: agent-optimizer\n---\n\nmetadata:\n  version: ${VERSION}\n`, /expected one top-level metadata key .* found 0/],
+  ];
+  for (const [what, skillMd, why] of cases) {
+    const fx = fixture({ skillMd });
+    const verify = runHelper(fx, CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
+    assert.equal(verify.status, 1, `${what}: ${verify.text}`);
+    assert.match(verify.text, why, what);
+    const r = publishClawhub(fx, { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPublished });
+    assert.equal(r.status, 1, `${what}: ${r.text}`);
+    assert.deepEqual(r.calls, [], `${what}: clawhub must not be called`);
+  }
+});
+
+test("clawhub verify-versions: metadata.version is read whatever surrounds it (CRLF, quotes, comments, other mappings)", () => {
+  for (const skillMd of [
+    skillMdWith(`name: agent-optimizer\nother:\n  version: 9.9.9\nmetadata:\n  author: Drakon Systems\n  version: ${VERSION}\nafter:\n  version: 8.8.8`),
+    skillMdWith(`metadata: # release fields\n\n  # the published version\n  version: "${VERSION}"\n  nested:\n    version: 7.7.7`),
+    skillMdWith(`name: agent-optimizer\nmetadata:\n  version: '${VERSION}'`).replaceAll("\n", "\r\n"),
+  ]) {
+    const r = runHelper(fixture({ skillMd }), CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
+    assert.equal(r.status, 0, r.text);
+  }
+});
+
+test("clawhub verify-versions: the repo's real SKILL.md has a metadata.version this helper can read", () => {
+  // Run against the real file with a version no manifest carries: the helper
+  // prints what it read from each file, then refuses on the mismatch.
+  const fx = fixture();
+  const r = spawnSync(process.execPath, [CLAWHUB_HELPER, "verify-versions"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    env: { PATH: fx.bin, VERSION: "0.0.0-contract-probe", SKILL_PATH: "skills/agent-optimizer", PLUGIN_PATH: "openclaw-plugin" },
+  });
+  const text = `${r.stdout}\n${r.stderr}`;
+  assert.equal(r.status, 1, text);
+  assert.match(text, /^skills\/agent-optimizer\/SKILL\.md: (0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/m);
+  assert.match(text, /version mismatch/);
 });
 
 test("clawhub publish: files are published as tagged (nothing rewritten) and --source-commit is the checked-out commit", () => {
@@ -266,12 +351,136 @@ test("clawhub publish: a skill whose checks are being retried is pending, not fa
   assert.equal(thenPublished.status, 0, thenPublished.text);
 });
 
-test("clawhub publish: stage 'unavailable' is neither published nor pending; it ends red as unconfirmed", () => {
-  const r = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("unavailable")] });
+test("clawhub publish: stage 'unavailable' is never published; with no pending state known it ends red as unconfirmed", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": [{ exit: 0, stdout: json({ status: "submitted", slug: SLUG, version: VERSION }) }],
+    "clawhub skill publication": [skillStage("unavailable")],
+  });
   assert.equal(r.status, 1, r.text);
   assert.ok(!saysPublished(r.text, "skill"));
   assert.match(r.text, /could not be confirmed as published/);
   assert.ok(!r.ids.includes("clawhub package publish"));
+});
+
+// ------------- Sol F3/F5 (#39): a known pending state survives a lost read-back
+
+const lostReadBacks = [
+  ["the read-back command fails", { exit: 1, stderr: "Error: network timeout (ETIMEDOUT)\n" }],
+  ["the read-back is not JSON", { exit: 0, stdout: "<html>502 Bad Gateway</html>\n" }],
+  ["the read-back names another version", skillStage("published", "0.17.0")],
+  ["the read-back says stage unavailable", skillStage("unavailable")],
+];
+
+test("clawhub publish: a skill the publish response reported pending stays pending when every read-back is lost; the plugin is still submitted", () => {
+  for (const [what, lost] of lostReadBacks) {
+    const r = publishClawhub(fixture(), {
+      "clawhub skill publish": skillPending,
+      "clawhub skill publication": [lost],
+      "clawhub package publish": pluginPublished,
+    });
+    assert.equal(r.status, 2, `${what}: ${r.text}`);
+    assert.ok(!saysPublished(r.text, "skill"), what);
+    assert.match(r.text, /==> skill \S+ was last confirmed pending, and the registry could not be read after that/, what);
+    assert.doesNotMatch(r.text, /==> skill .*(publish failed|was not published|could not be confirmed|skipping)/, what);
+    assert.ok(r.ids.includes("clawhub package publish"), `${what}: a pending skill does not hold the plugin back`);
+    assert.match(r.text, /NOT complete: skill still pending/, what);
+  }
+});
+
+test("clawhub publish: pending seen in a read-back survives the read-backs after it being lost (pending -> unknown)", () => {
+  for (const [what, lost] of lostReadBacks) {
+    const r = publishClawhub(fixture(), {
+      // No publication status in the publish response: "pending" is only ever seen in the first read-back.
+      "clawhub skill publish": [{ exit: 0, stdout: json({ status: "submitted", slug: SLUG, version: VERSION }) }],
+      "clawhub skill publication": [skillStage("pending_checks"), lost],
+      "clawhub package publish": pluginPublished,
+    });
+    assert.equal(r.status, 2, `${what}: ${r.text}`);
+    assert.ok(r.ids.filter((id) => id === "clawhub skill publication").length >= 2, what);
+    assert.match(r.text, /==> skill \S+ was last confirmed pending/, what);
+    assert.ok(r.ids.includes("clawhub package publish"), what);
+  }
+});
+
+test("clawhub publish: a registry answer still ends a known pending state (pending -> unknown -> blocked is red; -> published is green)", () => {
+  const lost = { exit: 1, stderr: "Error: network timeout (ETIMEDOUT)\n" };
+  const blocked = publishClawhub(fixture(), { "clawhub skill publish": skillPending, "clawhub skill publication": [skillStage("pending_checks"), lost, skillStage("blocked")] }, { WAIT_TIMEOUT_SECONDS: "20" });
+  assert.equal(blocked.status, 1, blocked.text);
+  assert.match(blocked.text, /was not published \(read-back: stage blocked\)/);
+  assert.ok(!blocked.ids.includes("clawhub package publish"));
+  const published = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [lost, lost, skillStage("published")],
+    "clawhub package publish": pluginPublished,
+  }, { WAIT_TIMEOUT_SECONDS: "20" });
+  assert.equal(published.status, 0, published.text);
+  assert.match(published.text, /==> skill \S+ published \(read-back: stage published\)/);
+});
+
+test("clawhub publish: a plugin reported pending with exit 0 stays pending when its read-back is lost", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPublished,
+    "clawhub package publish": pluginPending,
+    "clawhub package publication": fails("Error: network timeout (ETIMEDOUT)"),
+  });
+  assert.equal(r.status, 2, r.text);
+  assert.ok(!saysPublished(r.text, "plugin"), r.text);
+  assert.match(r.text, /==> plugin \S+ was last confirmed pending/);
+  assert.doesNotMatch(r.text, /publish complete|publish failed/);
+});
+
+test("clawhub publish: 'pending' or 'published' words in a lost read-back's text grant nothing", () => {
+  // Never pending by any registry answer: the words alone must not make it pending, published or skipped.
+  const wordy = { exit: 1, stdout: "Attempt att_1 is still pending. Already published.\n", stderr: "Error: Timed out; attempt is still pending\n" };
+  const afterOk = publishClawhub(fixture(), {
+    "clawhub skill publish": [{ exit: 0, stdout: "Submitted. publicationStatus: pending (already published)\n" }],
+    "clawhub skill publication": [wordy],
+  });
+  assert.equal(afterOk.status, 1, afterOk.text);
+  assert.match(afterOk.text, /could not be confirmed as published/);
+  assert.doesNotMatch(afterOk.text, /==> skill .*(last confirmed pending|still pending|skipping)/);
+  assert.ok(!saysPublished(afterOk.text, "skill"));
+  assert.ok(!afterOk.ids.includes("clawhub package publish"));
+});
+
+// ------------------------- Sol F4/F5 (#39): the wait is a budget for read-backs
+
+test("clawhub publish: a read-back still running at the deadline is cut off there, and the known pending state stands", () => {
+  // The slow answer would say "published" 30 s in. The wait is 3 s.
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("pending_checks"), { ...skillStage("published"), sleepMs: 30_000 }],
+    "clawhub package publish": pluginPublished,
+  }, { WAIT_TIMEOUT_SECONDS: "3" });
+  assert.equal(r.status, 2, r.text);
+  assert.ok(!saysPublished(r.text, "skill"), r.text);
+  assert.match(r.text, /==> skill \S+ is still pending after 3s \(read-back: stage pending_checks\)/, "the cut-off read is not an observation: the last real one stands");
+  assert.equal(r.ids.filter((id) => id === "clawhub skill publication").length, 2, "no read-back is started after the deadline");
+  assert.ok(r.ms < 15_000, `the 3 s wait must not stretch to the slow read-back (took ${r.ms} ms)`);
+  assert.ok(r.ids.includes("clawhub package publish"));
+});
+
+test("clawhub publish: no read-back retry starts once the wait is spent in the poll sleep", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPending,
+    "clawhub skill publication": [skillStage("pending_checks")],
+    "clawhub package publish": pluginPublished,
+  }, { WAIT_TIMEOUT_SECONDS: "1", POLL_SECONDS: "30" });
+  assert.equal(r.status, 2, r.text);
+  assert.equal(r.ids.filter((id) => id === "clawhub skill publication").length, 1, "the sleep used the whole budget: exactly one read-back");
+  assert.match(r.text, /==> skill \S+ is still pending after 1s/);
+  assert.ok(r.ms < 15_000, `took ${r.ms} ms`);
+});
+
+test("clawhub publish: after the plugin's own --wait has used the budget, an exit-0 'pending' gets one read-back, not a second wait", () => {
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": skillPublished,
+    "clawhub package publish": [{ ...pluginPending[0], sleepMs: 1500 }],
+    "clawhub package publication": [packageState("pending", { stage: "checks" })],
+  }, { WAIT_TIMEOUT_SECONDS: "1" });
+  assert.equal(r.status, 2, r.text);
+  assert.equal(r.ids.filter((id) => id === "clawhub package publication").length, 1);
+  assert.match(r.text, /==> plugin \S+ is still pending/);
 });
 
 test("clawhub publish: a missing plugin setting is refused before the skill is published", () => {
@@ -335,6 +544,33 @@ test("clawhub publish: the CLI's own wait timing out is 'pending', not 'failed' 
   assert.match(r.text, /==> plugin \S+ is still pending/);
 });
 
+test("clawhub publish: the CLI's own wait timing out with the read-back lost is UNCONFIRMED and red; its 'still pending' text grants nothing", () => {
+  const timedOut = fails(`Error: Timed out after 1s waiting for ClawHub to publish ${PLUGIN}@${VERSION}. Attempt att_2 is still pending.`);
+  for (const lost of [fails("Error: network timeout (ETIMEDOUT)"), [{ exit: 0, stdout: "still pending; already published\n" }], [packageState("published", {}, "0.17.0")]]) {
+    const r = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": timedOut, "clawhub package publication": lost });
+    assert.equal(r.status, 1, r.text);
+    assert.ok(!saysPublished(r.text, "plugin"));
+    assert.match(r.text, /==> plugin \S+ is UNCONFIRMED: the publish command failed and the registry could not be read back in 3 tries/);
+    assert.doesNotMatch(r.text, /==> plugin .*(publish failed|skipping|is still pending)/, "not worded as a definitive failure, a skip or a pending state");
+    assert.doesNotMatch(r.text, /publish complete/);
+    assert.equal(r.ids.filter((id) => id === "clawhub package publication").length, 3, "bounded: 3 read-backs");
+  }
+});
+
+test("clawhub publish: after a failed publish command a lost read-back is retried, and the registry's answer then decides", () => {
+  const lost = { exit: 1, stderr: "Error: network timeout (ETIMEDOUT)\n" };
+  const timedOut = fails(`Error: Timed out after 1s waiting for ClawHub to publish ${PLUGIN}@${VERSION}. Attempt att_2 is still pending.`);
+  const pending = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": timedOut, "clawhub package publication": [lost, packageState("pending", { stage: "checks" })] });
+  assert.equal(pending.status, 2, pending.text);
+  assert.match(pending.text, /==> plugin \S+ is still pending \(read-back: state pending \(checks\)\)/);
+  const published = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": timedOut, "clawhub package publication": [lost, lost, packageState("published")] });
+  assert.equal(published.status, 0, published.text);
+  assert.match(published.text, /==> plugin \S+ is already on ClawHub \(read-back: state published\); skipping/);
+  const absent = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": timedOut, "clawhub package publication": [lost, packageState("absent")] });
+  assert.equal(absent.status, 1, absent.text);
+  assert.match(absent.text, /==> plugin \S+ publish failed \(read-back: state absent\)/);
+});
+
 // --------------------------------------- F3: skip only on a confirmed match
 
 test("clawhub publish: 'publisher name already exists under another account' fails", () => {
@@ -396,7 +632,10 @@ test("clawhub publish: a network timeout fails", () => {
   assert.equal(r.status, 1, r.text);
   assert.doesNotMatch(r.text, /skipping|still pending/);
   assert.ok(!saysPublished(r.text, "skill"));
-  assert.match(r.text, /==> skill \S+ publish failed \(read-back: read-back command failed\)/);
+  assert.match(r.text, /==> skill \S+ is UNCONFIRMED: .* \(read-back: read-back command failed\)/);
+  assert.doesNotMatch(r.text, /==> skill .* publish failed/);
+  assert.equal(r.ids.filter((id) => id === "clawhub skill publication").length, 3, "bounded: 3 read-backs");
+  assert.ok(!r.ids.includes("clawhub package publish"));
 });
 
 // ------------------------------------------------- F4: npm probe and retry
