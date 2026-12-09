@@ -87,6 +87,35 @@ export function run(cmd, args, { timeoutMs = 120_000, echo = true } = {}) {
   return { status, stdout, stderr };
 }
 
+/**
+ * On a `release` run the workflow checks the release tag out by name, a second
+ * lookup made after the event fired. This binds that checkout to the event: the
+ * checked-out commit must be GITHUB_SHA, the commit the release event named
+ * (both variables are runner defaults). A tag moved in between is refused. A
+ * dispatch run names a tag itself and has no event commit, so it is not bound.
+ *
+ * `sourceCommit`, when given, is a commit the caller is about to report as the
+ * source; it must be the event's commit as well.
+ */
+export function assertReleaseCommit(env = process.env, sourceCommit) {
+  if (env.GITHUB_EVENT_NAME !== "release") return;
+  const eventSha = env.GITHUB_SHA ?? "";
+  if (!/^[0-9a-f]{40}$/.test(eventSha)) {
+    throw new Refusal("Refusing: this is a release run but GITHUB_SHA is not set to a full commit SHA, so the checkout cannot be tied to the release event. Nothing was published.");
+  }
+  const r = run("git", ["rev-parse", "HEAD"], { timeoutMs: 30_000, echo: false });
+  const head = r.status === 0 ? r.stdout.trim() : "";
+  if (!/^[0-9a-f]{40}$/.test(head)) {
+    throw new Refusal("Refusing: this is a release run and the checked-out commit could not be read (git rev-parse HEAD). Nothing was published.");
+  }
+  for (const [what, sha] of [["the checked-out commit", head], ["SOURCE_COMMIT", sourceCommit]]) {
+    if (sha !== undefined && sha !== eventSha) {
+      throw new Refusal(`Refusing: ${what} is ${sha}, but the release event is for commit ${eventSha}. The tag does not point at the commit this release run was started for. Nothing was published.`);
+    }
+  }
+  console.log(`release run: checked-out commit ${head} is the release event's commit.`);
+}
+
 /** The JSON document in `text`, or undefined. Tolerates log lines around it. */
 export function parseJson(text) {
   const t = (text ?? "").trim();

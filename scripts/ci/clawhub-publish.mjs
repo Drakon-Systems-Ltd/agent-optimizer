@@ -4,7 +4,8 @@
 // It is a command, not a module: it always runs main().
 //
 //   node clawhub-publish.mjs resolve-tag       RELEASE_TAG / INPUT_VERSION -> tag, version
-//   node clawhub-publish.mjs verify-versions   the three manifests must equal VERSION
+//   node clawhub-publish.mjs verify-versions   the three manifests must equal VERSION;
+//                                              on a release run the checkout must be the event's commit
 //   node clawhub-publish.mjs publish           skill, then plugin
 //
 // Rules (clawhub CLI pinned to 0.27.0, whose behaviour was read):
@@ -29,13 +30,17 @@
 //     command's error text is never read, for any outcome.
 //   * The wait is a budget: no read-back retry starts with less than a few
 //     seconds of it left, and a retry's own timeout is cut to what is left.
+//   * On a release run, verify-versions and publish both refuse unless the
+//     checked-out commit is GITHUB_SHA, the commit the release event named: a
+//     tag moved after the event is not built and not published. Dispatch runs
+//     look the tag up themselves and are not bound.
 //
 // Exit codes: 0 published or confirmed already published, 1 failed or refused,
 // 2 pending.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Refusal, envInt, main, parseJson, resolveTagCommand, run, sleep } from "./publish-common.mjs";
+import { Refusal, assertReleaseCommit, envInt, main, parseJson, resolveTagCommand, run, sleep } from "./publish-common.mjs";
 
 const EXIT_FAILED = 1;
 const EXIT_PENDING = 2;
@@ -61,7 +66,12 @@ function need(env, name) {
  *   - exactly one top-level "metadata:" key, unquoted, written as a block
  *     mapping whose children are indented two spaces;
  *   - exactly one "  version: <value>" line (two spaces) inside that mapping,
- *     its value one plain or quoted word, with an optional trailing comment.
+ *     its value one plain or quoted word, with an optional trailing comment;
+ *   - nothing a YAML reader could join to, or read in place of, that line:
+ *     every direct child of metadata is a plain unquoted key ("author:"), the
+ *     line after the version line is not indented deeper (a continuation of
+ *     its value), and no quoted or flow value anywhere in the front matter
+ *     runs past its own line (see refuseMultiLineValues).
  * A version line under any other key, or at the top level, does not count.
  */
 function skillMetadataVersion(skillMd) {
@@ -91,11 +101,79 @@ function skillMetadataVersion(skillMd) {
   if (block.length > 0 && (!/^ {2}\S/.test(block[0]) || block.some((l) => !/^ {2}/.test(l)))) {
     throw new Refusal("Refusing: SKILL.md metadata children must be indented two spaces.");
   }
+  // A quoted or complex child key ('"version":', "? version") is another
+  // spelling a YAML reader accepts, and for a duplicate key the last one wins.
+  if (block.some((l) => /^ {2}["'?]/.test(l))) {
+    throw new Refusal("Refusing: SKILL.md metadata has a quoted or complex child key; write its keys as plain keys.");
+  }
+  refuseMultiLineValues(fm);
+  const badChild = block.find((l) => /^ {2}\S/.test(l) && !isPlainKeyLine(l, 2));
+  if (badChild !== undefined) throw new Refusal(`Refusing: SKILL.md metadata has a child line that is not a plain "key:" line: ${JSON.stringify(badChild.slice(0, 60))}.`);
   const hits = block.filter((l) => /^ {2}version\s*:/.test(l));
   if (hits.length !== 1) throw new Refusal(`Refusing: expected one metadata.version line in SKILL.md, found ${hits.length}.`);
+  // A deeper-indented line straight after the version line continues its value
+  // for a YAML reader ("1.0.0" + "beta" is "1.0.0 beta"). Blank and comment
+  // lines are not in `block`, so they do not hide one.
+  const next = block[block.indexOf(hits[0]) + 1];
+  if (next !== undefined && /^ {3}/.test(next)) {
+    throw new Refusal("Refusing: SKILL.md metadata.version is followed by a deeper-indented line, which continues its value; write the version on one line.");
+  }
   const m = /^ {2}version\s*:[ \t]+(?:"([^"]+)"|'([^']+)'|([^\s#"'][^\s"']*))[ \t]*(?:#.*)?$/.exec(hits[0]);
   if (!m) throw new Refusal("Refusing: SKILL.md metadata.version is empty or is not one plain or quoted word.");
   return m[1] ?? m[2] ?? m[3];
+}
+
+/** True when `line` is a plain unquoted "key:" line at exactly `indent` spaces. */
+function isPlainKeyLine(line, indent) {
+  return new RegExp(`^ {${indent}}[A-Za-z0-9_][A-Za-z0-9_.-]*[ \\t]*:(?:[ \\t]|$)`).test(line);
+}
+
+/**
+ * Refuse front matter in which a value could run on past its own line in a way
+ * this line reader does not follow: a multi-line quoted or flow value can
+ * contain a later "metadata:" or "  version:" line, which a YAML reader then
+ * does not see as a key at all. Every quoted or flow value, at any depth, must
+ * open and close on one line; anchors, tags and complex keys are refused.
+ * Block scalars ("key: >", "key: |") are followed by indentation, and their
+ * text is not inspected. Plain multi-line values need no rule here: YAML ends
+ * them at the first line that is not indented deeper than their key.
+ */
+function refuseMultiLineValues(fm) {
+  const refuse = (l, why) => {
+    throw new Refusal(`Refusing: SKILL.md front matter has a line this reader cannot read (${why}): ${JSON.stringify(l.slice(0, 60))}.`);
+  };
+  let scalarParent = -1; // key column of the block scalar being skipped, or -1
+  let scalarIndent = -1; // indent of that block scalar's first text line
+  for (const l of fm) {
+    if (/^\s*$/.test(l)) continue;
+    const indent = /^ */.exec(l)[0].length; // a tab ends the count, so a tab-indented line is never skipped as block scalar text
+    if (scalarParent >= 0) {
+      if (indent > scalarParent) {
+        if (scalarIndent === -1) scalarIndent = indent;
+        if (indent < scalarIndent) refuse(l, "a block scalar line indented less than its first line");
+        continue;
+      }
+      scalarParent = -1;
+    }
+    if (/^\s*#/.test(l)) continue;
+    if (/^ *\t/.test(l)) refuse(l, "a tab in the indentation");
+    const body = l.slice(indent).replace(/^(?:-[ \t]+)+/, "").trimEnd();
+    const keyColumn = l.length - body.length;
+    if (/^(?:\?|:)(?:[ \t]|$)/.test(body)) refuse(l, "a complex key");
+    const opener = /^["'[{&!*]/.test(body) ? body : /:[ \t]+(["'[{&!*].*)$/.exec(body)?.[1];
+    if (opener !== undefined) {
+      const closed =
+        /^"[^"\\]*"[ \t]*(?:#.*)?$/.test(opener) ||
+        /^'[^']*'[ \t]*(?:#.*)?$/.test(opener) ||
+        /^\[[^[\]{}"']*\][ \t]*(?:#.*)?$/.test(opener) ||
+        /^\{[^[\]{}"']*\}[ \t]*(?:#.*)?$/.test(opener);
+      if (!closed) refuse(l, "a quoted or flow value that does not open and close on this line, a quoted key, an anchor, an alias or a tag");
+    }
+    if (/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*[ \t]*:[ \t]+)?[|>][0-9+-]*[ \t]*(?:#.*)?$/.test(body)) {
+      scalarParent = keyColumn;
+      scalarIndent = -1;
+    }
+  }
 }
 
 /**
@@ -128,7 +206,9 @@ const clawhub = (args, opts) => run("clawhub", ["--no-input", ...args], opts);
 // that gives no readable answer is tried up to READBACK_TRIES times, all inside
 // one READBACK_TIMEOUT_MS, so that path costs no more than one read-back did.
 // No retry is started with less than RETRY_FLOOR_MS of budget left: it could
-// not finish, and would only leave a timeout line in the log.
+// not finish, and would only leave a timeout line in the log. On the
+// failed-publish path that is checked twice: before the poll sleep (the whole
+// interval must fit above the floor) and again straight before the read.
 const READBACK_TIMEOUT_MS = 60_000;
 const READBACK_TRIES = 3;
 const RETRY_FLOOR_MS = 5_000;
@@ -252,13 +332,20 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
   let rb;
   let tries = 0;
   for (;;) {
-    rb = readBack(Math.max(1, readBy - Date.now()));
+    // Checked immediately before every retry (not the first read, which always
+    // runs): the time left is measured after the sleep, not before it.
+    const left = readBy - Date.now();
+    if (tries > 0 && left < RETRY_FLOOR_MS) break;
+    rb = readBack(Math.max(1, left));
     tries++;
     if (rb.state !== "unknown" || tries >= READBACK_TRIES) break;
+    // A retry comes one poll interval later. If that interval does not fit
+    // above the floor, no retry is started: sleeping right up to the floor
+    // would start it with the floor less whatever the timer overslept.
     const rest = readBy - Date.now();
-    if (rest < RETRY_FLOOR_MS) break;
+    if (rest - pollSeconds * 1000 < RETRY_FLOOR_MS) break;
     console.log(`${label}: read-back ${tries} gave no readable answer (${rb.detail}); trying again.`);
-    sleep(Math.min(pollSeconds * 1000, rest - RETRY_FLOOR_MS));
+    sleep(pollSeconds * 1000);
   }
   if (rb.state === "published") {
     console.log(`==> ${label} is already on ClawHub (read-back: ${rb.detail}); skipping.`);
@@ -293,6 +380,9 @@ function publishAll(env = process.env) {
   const waitSeconds = envInt("WAIT_TIMEOUT_SECONDS", 600, env);
   const pollSeconds = envInt("POLL_SECONDS", 15, env);
   if (waitSeconds < 1) throw new Refusal("Refusing: WAIT_TIMEOUT_SECONDS must be at least 1.");
+  // Release runs only: the checkout, and the commit about to be reported as
+  // the source, must be the release event's commit. Before any clawhub call.
+  assertReleaseCommit(env, sourceCommit);
   const changelog = env.CHANGELOG || `Release v${version}: see CHANGELOG.md in the source repo.`;
 
   verifyVersions({ version, skillPath, pluginPath });
@@ -353,11 +443,14 @@ function publishAll(env = process.env) {
 
 main({
   "resolve-tag": () => resolveTagCommand(),
-  "verify-versions": () =>
+  "verify-versions": () => {
+    // First thing after the tag checkout, before the CLI install and the build.
+    assertReleaseCommit(process.env);
     verifyVersions({
       version: need(process.env, "VERSION"),
       skillPath: need(process.env, "SKILL_PATH"),
       pluginPath: need(process.env, "PLUGIN_PATH"),
-    }),
+    });
+  },
   publish: () => publishAll(),
 });

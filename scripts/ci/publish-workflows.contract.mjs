@@ -2,7 +2,7 @@
 // dependencies). They run the SAME helper files the workflows run
 // (clawhub-publish.mjs, npm-publish.mjs) as child processes, in a throwaway
 // fixture directory, with PATH pointing at a directory that holds only stub
-// `clawhub` and `npm` executables. Nothing here can reach a registry: the real
+// `clawhub`, `npm` and `git` executables. Nothing here can reach a registry: the real
 // CLIs are not on that PATH, and the stub exits 97 on any call a test did not
 // script.
 //
@@ -31,7 +31,7 @@ const PLUGIN = "@jarvis-drakon/agent-optimizer-openclaw-plugin";
 const NPM_NAME = "@drakon-systems/agent-optimizer";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 
-// One stub serves as both `clawhub` and `npm`. It answers from a scenario file:
+// One stub serves as `clawhub`, `npm` and `git` (only "git rev-parse HEAD" is ever scripted). It answers from a scenario file:
 // { "<exe> <key>": [ { exit, stdout, stderr, sleepMs }, ... ] }. The n-th call
 // for a key gets the n-th answer (the last one repeats). Every call is appended
 // to a log before the answer, so a call the helper gives up on is still counted.
@@ -74,7 +74,7 @@ function fixture({ skillVersion = VERSION, pluginVersion = VERSION, manifestVers
   // The stubs have no extension, so Node takes their module type from the
   // nearest package.json. Pin it here; a "type": "module" above TMPDIR must not.
   writeFileSync(join(bin, "package.json"), JSON.stringify({ type: "commonjs" }));
-  for (const exe of ["clawhub", "npm"]) {
+  for (const exe of ["clawhub", "npm", "git"]) {
     writeFileSync(join(bin, exe), STUB);
     chmodSync(join(bin, exe), 0o755);
   }
@@ -609,6 +609,149 @@ test("clawhub publish: after a failed publish command a lost read-back is retrie
   const absent = publishClawhub(fixture(), { "clawhub skill publish": skillPublished, "clawhub package publish": timedOut, "clawhub package publication": [lost, packageState("absent")] });
   assert.equal(absent.status, 1, absent.text);
   assert.match(absent.text, /==> plugin \S+ publish failed \(read-back: state absent\)/);
+});
+
+// ---------------- #39 final repair T1: a release run is bound to the event commit
+
+const EVENT_SHA = "a".repeat(40);
+const MOVED_SHA = "b".repeat(40);
+const gitHead = (sha) => ({ "git rev-parse HEAD": [{ exit: 0, stdout: `${sha}\n` }] });
+const bothPublished = { "clawhub skill publish": skillPublished, "clawhub package publish": pluginPublished };
+const clawhubCalls = (r) => r.ids.filter((id) => id.startsWith("clawhub "));
+const releaseEnv = (sha = EVENT_SHA) => ({ GITHUB_EVENT_NAME: "release", GITHUB_SHA: sha });
+
+test("clawhub release run: a checkout that is not the release event's commit is refused in verify-versions and in publish, with no clawhub call", () => {
+  // The tag was moved after the release event: the tag checkout resolved to MOVED_SHA.
+  const verify = runHelper(fixture(), CLAWHUB_HELPER, ["verify-versions"], gitHead(MOVED_SHA), { ...CLAWHUB_ENV, ...releaseEnv() });
+  assert.equal(verify.status, 1, verify.text);
+  assert.match(verify.text, new RegExp(`the checked-out commit is ${MOVED_SHA}, but the release event is for commit ${EVENT_SHA}`));
+  assert.doesNotMatch(verify.text, /SKILL\.md: /, "refused before any manifest is read");
+
+  // The workflow passes SOURCE_COMMIT=$(git rev-parse HEAD), so on a moved tag it is the moved commit too.
+  const publish = publishClawhub(fixture(), { ...gitHead(MOVED_SHA), ...bothPublished }, { ...releaseEnv(), SOURCE_COMMIT: MOVED_SHA });
+  assert.equal(publish.status, 1, publish.text);
+  assert.match(publish.text, /but the release event is for commit a{40}.*Nothing was published/s);
+  assert.deepEqual(clawhubCalls(publish), [], "clawhub must not be called");
+  assert.ok(!saysPublished(publish.text, "skill") && !saysPublished(publish.text, "plugin"));
+
+  // A SOURCE_COMMIT that is not the event's commit is refused even when the checkout is.
+  const source = publishClawhub(fixture(), { ...gitHead(EVENT_SHA), ...bothPublished }, { ...releaseEnv(), SOURCE_COMMIT: MOVED_SHA });
+  assert.equal(source.status, 1, source.text);
+  assert.match(source.text, new RegExp(`SOURCE_COMMIT is ${MOVED_SHA}, but the release event is for commit ${EVENT_SHA}`));
+  assert.deepEqual(clawhubCalls(source), []);
+});
+
+test("clawhub release run: no GITHUB_SHA, or a checkout that cannot be read, is refused with no clawhub call", () => {
+  for (const sha of ["", "main", "a".repeat(39)]) {
+    const env = { ...CLAWHUB_ENV, GITHUB_EVENT_NAME: "release", GITHUB_SHA: sha, SOURCE_COMMIT: EVENT_SHA };
+    const verify = runHelper(fixture(), CLAWHUB_HELPER, ["verify-versions"], gitHead(EVENT_SHA), env);
+    assert.equal(verify.status, 1, verify.text);
+    assert.match(verify.text, /release run but GITHUB_SHA is not set to a full commit SHA/);
+    const publish = runHelper(fixture(), CLAWHUB_HELPER, ["publish"], { ...gitHead(EVENT_SHA), ...bothPublished }, env);
+    assert.equal(publish.status, 1, publish.text);
+    assert.deepEqual(clawhubCalls(publish), []);
+  }
+  // git fails (unscripted: the stub exits 97), or prints something that is not a commit.
+  for (const git of [{}, { "git rev-parse HEAD": [{ exit: 0, stdout: "HEAD\n" }] }, { "git rev-parse HEAD": [{ exit: 128, stdout: `${EVENT_SHA}\n` }] }]) {
+    const verify = runHelper(fixture(), CLAWHUB_HELPER, ["verify-versions"], git, { ...CLAWHUB_ENV, ...releaseEnv() });
+    assert.equal(verify.status, 1, verify.text);
+    assert.match(verify.text, /checked-out commit could not be read/);
+    const publish = publishClawhub(fixture(), { ...git, ...bothPublished }, { ...releaseEnv(), SOURCE_COMMIT: EVENT_SHA });
+    assert.equal(publish.status, 1, publish.text);
+    assert.deepEqual(clawhubCalls(publish), []);
+  }
+});
+
+test("clawhub release run: a checkout that is the release event's commit passes both subcommands", () => {
+  const verify = runHelper(fixture(), CLAWHUB_HELPER, ["verify-versions"], gitHead(EVENT_SHA), { ...CLAWHUB_ENV, ...releaseEnv() });
+  assert.equal(verify.status, 0, verify.text);
+  assert.deepEqual(verify.ids, ["git rev-parse HEAD"]);
+  const publish = publishClawhub(fixture(), { ...gitHead(EVENT_SHA), ...bothPublished }, { ...releaseEnv(), SOURCE_COMMIT: EVENT_SHA });
+  assert.equal(publish.status, 0, publish.text);
+  assert.deepEqual(publish.ids, ["git rev-parse HEAD", "clawhub skill publish", "clawhub package publish"], "the commit is checked before the first clawhub call");
+  const skillArgs = publish.calls[1].args;
+  assert.equal(skillArgs[skillArgs.indexOf("--source-commit") + 1], EVENT_SHA);
+});
+
+test("clawhub dispatch run: the tag is looked up by name and is not bound to GITHUB_SHA", () => {
+  // On workflow_dispatch GITHUB_SHA is the branch head the run was started from, not the tag.
+  for (const event of ["workflow_dispatch", undefined]) {
+    const env = { GITHUB_SHA: EVENT_SHA, SOURCE_COMMIT: MOVED_SHA, ...(event ? { GITHUB_EVENT_NAME: event } : {}) };
+    const verify = runHelper(fixture(), CLAWHUB_HELPER, ["verify-versions"], {}, { ...CLAWHUB_ENV, ...env });
+    assert.equal(verify.status, 0, verify.text);
+    assert.deepEqual(verify.ids, [], "git is not asked on a dispatch run");
+    const publish = publishClawhub(fixture(), bothPublished, env);
+    assert.equal(publish.status, 0, publish.text);
+    assert.deepEqual(publish.ids, ["clawhub skill publish", "clawhub package publish"]);
+    assert.equal(publish.calls[0].args[publish.calls[0].args.indexOf("--source-commit") + 1], MOVED_SHA);
+  }
+});
+
+// ------- #39 final repair T2: nothing a YAML reader would read differently passes
+
+test("clawhub verify-versions: a version a YAML reader would read differently is refused before any clawhub call", () => {
+  const cases = [
+    // The two shapes from the review. A YAML reader gives "0.17.1 beta" for the first and 9.9.9 for the next two.
+    ["a continuation line under the version", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n    beta`), /followed by a deeper-indented line/],
+    ["a continuation line under the version, after a blank line", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n\n    beta\n  author: x`), /followed by a deeper-indented line/],
+    ["a quoted duplicate key after the version", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  "version": 9.9.9`), /quoted or complex child key/],
+    ["a quoted duplicate key before the version", skillMdWith(`name: agent-optimizer\nmetadata:\n  "version": 9.9.9\n  version: ${VERSION}`), /quoted or complex child key/],
+    ["a single-quoted duplicate key", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  'version': 9.9.9`), /quoted or complex child key/],
+    ["a complex child key", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  ? version\n  : 9.9.9`), /quoted or complex child key/],
+    ["a child line that is not a key", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  - 9.9.9`), /not a plain "key:" line/],
+    // A value that runs past its own line can hold the version line as text: a YAML reader then sees no metadata.version.
+    ["a quoted sibling value that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: "Drakon\n  version: ${VERSION}\n  category: devtools"`), /does not open and close on this line/],
+    ["a single-quoted sibling value that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: 'Drakon\n  version: ${VERSION}\n  category: devtools'`), /does not open and close on this line/],
+    ["a quoted list item, deeper in metadata, that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags:\n    - "cli\n  version: ${VERSION}\n    end"`), /does not open and close on this line/],
+    ["a quoted top-level value that runs over the metadata block", skillMdWith(`name: "agent-optimizer\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /does not open and close on this line/],
+    ["a quoted value under an earlier key that runs over the metadata block", skillMdWith(`install:\n  note: "npm\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /does not open and close on this line/],
+    ["a flow sequence that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags: [cli,\n  version: ${VERSION}\n  ]`), /does not open and close on this line/],
+    ["a flow mapping that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  extra: {a: b,\n  version: ${VERSION}\n  }`), /does not open and close on this line/],
+    ["a quoted value on its own line that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author:\n    "Drakon\n  version: ${VERSION}\n    Systems"`), /does not open and close on this line/],
+    ["an anchored value hiding an open quote", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: &a "Drakon\n  version: ${VERSION}\n  category: devtools"`), /an anchor, an alias or a tag/],
+    ["a tagged value hiding an open quote", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: !!str "Drakon\n  version: ${VERSION}\n  category: devtools"`), /an anchor, an alias or a tag/],
+    ["a quote opened after a block scalar has ended", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags:\n    - note: >\n        text\n      other: "x\n  version: ${VERSION}\n  y: z"`), /does not open and close on this line/],
+    ["a block scalar line indented less than its first line", skillMdWith(`name: agent-optimizer\nmetadata:\n  note: >\n      text\n    "x\n  version: ${VERSION}`), /indented less than its first line/],
+  ];
+  for (const [what, skillMd, why] of cases) {
+    const fx = fixture({ skillMd });
+    const verify = runHelper(fx, CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
+    assert.equal(verify.status, 1, `${what}: ${verify.text}`);
+    assert.match(verify.text, why, what);
+    assert.doesNotMatch(verify.text, /version mismatch/, `${what}: refused for its shape, not by luck of the value read`);
+    const r = publishClawhub(fx, bothPublished);
+    assert.equal(r.status, 1, `${what}: ${r.text}`);
+    assert.deepEqual(r.calls, [], `${what}: clawhub must not be called`);
+  }
+});
+
+test("clawhub verify-versions: quotes inside block scalars, and quoted or flow values that close on their line, are still read", () => {
+  for (const skillMd of [
+    skillMdWith(`name: agent-optimizer\ndescription: >\n  It's a "tool" [for {audits\nmetadata:\n  author: "Drakon Systems" # quoted\n  version: ${VERSION}\n  tags: [cli, devtools]\n  extra: {a: b}\n  openclaw:\n    note: |\n      the user's "keys\n\n      more\n    network:\n      - "HTTPS POST: per activation"\n      - 'single'\n      - plain it's fine\ninstall:\n  minVersion: "20"`),
+    skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  tags:\n    - cli`),
+  ]) {
+    const r = runHelper(fixture({ skillMd }), CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
+    assert.equal(r.status, 0, r.text);
+  }
+});
+
+// ---- #39 final repair T3: the failed-publish retry is checked against the floor right before it runs
+
+test("clawhub publish: after a failed publish, no read-back retry is started when it could only start at the retry floor or under it", { timeout: 120_000 }, () => {
+  // This test takes about 50 s: the helper's failed-path budget is a fixed 60 s and is not shortened for tests.
+  // The first read-back is lost after 50 s, leaving about 10 s. A retry is due one poll interval (30 s) later,
+  // which does not fit above the 5 s floor. Sleeping up to the floor instead would start the retry with the
+  // floor less the timer's overshoot, only for it to be cut off: so none is started.
+  const r = publishClawhub(fixture(), {
+    "clawhub skill publish": fails("Error: upload rejected"),
+    "clawhub skill publication": [{ exit: 1, stderr: "Error: network timeout (ETIMEDOUT)\n", sleepMs: 50_000 }],
+  }, { POLL_SECONDS: "30" });
+  assert.equal(r.status, 1, r.text);
+  assert.equal(r.ids.filter((id) => id === "clawhub skill publication").length, 1, "one read-back; no retry under the floor");
+  assert.doesNotMatch(r.text, /did not complete/, "no read-back was started only to be cut off");
+  assert.match(r.text, /==> skill \S+ is UNCONFIRMED: .* in 1 try /);
+  assert.ok(!r.ids.includes("clawhub package publish"));
+  assert.ok(r.ms < 57_000, `the run ends when the read-back is lost, not at the end of the budget (took ${r.ms} ms)`);
 });
 
 // --------------------------------------- F3: skip only on a confirmed match
