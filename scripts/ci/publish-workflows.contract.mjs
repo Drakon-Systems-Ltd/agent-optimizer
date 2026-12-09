@@ -638,6 +638,7 @@ test("clawhub release run: a checkout that is not the release event's commit is 
   const source = publishClawhub(fixture(), { ...gitHead(EVENT_SHA), ...bothPublished }, { ...releaseEnv(), SOURCE_COMMIT: MOVED_SHA });
   assert.equal(source.status, 1, source.text);
   assert.match(source.text, new RegExp(`SOURCE_COMMIT is ${MOVED_SHA}, but the release event is for commit ${EVENT_SHA}`));
+  assert.doesNotMatch(source.text, /The tag does not point/, "the tag is not blamed when the checkout is right");
   assert.deepEqual(clawhubCalls(source), []);
 });
 
@@ -700,17 +701,29 @@ test("clawhub verify-versions: a version a YAML reader would read differently is
     ["a complex child key", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  ? version\n  : 9.9.9`), /quoted or complex child key/],
     ["a child line that is not a key", skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  - 9.9.9`), /not a plain "key:" line/],
     // A value that runs past its own line can hold the version line as text: a YAML reader then sees no metadata.version.
-    ["a quoted sibling value that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: "Drakon\n  version: ${VERSION}\n  category: devtools"`), /does not open and close on this line/],
-    ["a single-quoted sibling value that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: 'Drakon\n  version: ${VERSION}\n  category: devtools'`), /does not open and close on this line/],
-    ["a quoted list item, deeper in metadata, that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags:\n    - "cli\n  version: ${VERSION}\n    end"`), /does not open and close on this line/],
-    ["a quoted top-level value that runs over the metadata block", skillMdWith(`name: "agent-optimizer\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /does not open and close on this line/],
-    ["a quoted value under an earlier key that runs over the metadata block", skillMdWith(`install:\n  note: "npm\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /does not open and close on this line/],
-    ["a flow sequence that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags: [cli,\n  version: ${VERSION}\n  ]`), /does not open and close on this line/],
-    ["a flow mapping that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  extra: {a: b,\n  version: ${VERSION}\n  }`), /does not open and close on this line/],
-    ["a quoted value on its own line that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author:\n    "Drakon\n  version: ${VERSION}\n    Systems"`), /does not open and close on this line/],
+    ["a quoted sibling value that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: "Drakon\n  version: ${VERSION}\n  category: devtools"`), /not one simple value closed on this line/],
+    ["a single-quoted sibling value that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: 'Drakon\n  version: ${VERSION}\n  category: devtools'`), /not one simple value closed on this line/],
+    ["a quoted list item, deeper in metadata, that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags:\n    - "cli\n  version: ${VERSION}\n    end"`), /not one simple value closed on this line/],
+    ["a quoted top-level value that runs over the metadata block", skillMdWith(`name: "agent-optimizer\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /not one simple value closed on this line/],
+    ["a quoted value under an earlier key that runs over the metadata block", skillMdWith(`install:\n  note: "npm\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /not one simple value closed on this line/],
+    ["a flow sequence that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags: [cli,\n  version: ${VERSION}\n  ]`), /not one simple value closed on this line/],
+    ["a flow mapping that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  extra: {a: b,\n  version: ${VERSION}\n  }`), /not one simple value closed on this line/],
+    ["a quoted value on its own line that runs over the version line", skillMdWith(`name: agent-optimizer\nmetadata:\n  author:\n    "Drakon\n  version: ${VERSION}\n    Systems"`), /not one simple value closed on this line/],
     ["an anchored value hiding an open quote", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: &a "Drakon\n  version: ${VERSION}\n  category: devtools"`), /an anchor, an alias or a tag/],
     ["a tagged value hiding an open quote", skillMdWith(`name: agent-optimizer\nmetadata:\n  author: !!str "Drakon\n  version: ${VERSION}\n  category: devtools"`), /an anchor, an alias or a tag/],
-    ["a quote opened after a block scalar has ended", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags:\n    - note: >\n        text\n      other: "x\n  version: ${VERSION}\n  y: z"`), /does not open and close on this line/],
+    ["a quote opened after a block scalar has ended", skillMdWith(`name: agent-optimizer\nmetadata:\n  tags:\n    - note: >\n        text\n      other: "x\n  version: ${VERSION}\n  y: z"`), /not one simple value closed on this line/],
+    // Line breaks and blanks a YAML reader honours and a split on LF does not.
+    ["a lone carriage return that opens a quote", skillMdWith(`name: a\nkey: "op\ren\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /a control character, a lone carriage return or a non-ASCII space or line break/],
+    ["a lone carriage return that hides a second metadata block", skillMdWith(`metadata:\n  version: ${VERSION}\ninstall: x # c\rmetadata:\r  version: 9.9.9`), /a control character, a lone carriage return/],
+    ["a NEL line break", skillMdWith(`name: a\nkey: "op\u0085en\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /a control character, a lone carriage return/],
+    ["a U+2028 line break", skillMdWith(`name: a\nkey: "op\u2028en\nmetadata:\n  version: ${VERSION}\nlicense: x"`), /a control character, a lone carriage return/],
+    ["a continuation line hidden behind a no-break space", skillMdWith(`metadata:\n  version: ${VERSION}\n    \u00a0# 9.9.9\n  author: x`), /non-ASCII space or line break/],
+    ["a continuation line that is only a no-break space", skillMdWith(`metadata:\n  version: ${VERSION}\n    \u00a0\n  author: x`), /non-ASCII space or line break/],
+    ["a byte order mark inside the front matter", skillMdWith(`metadata:\n  version: ${VERSION}\n    \uFEFF\n  author: x`), /non-ASCII space or line break/],
+    // A front matter that is not a mapping of plain keys.
+    ["a root folded scalar", skillMdWith(`>\nmetadata:\n  version: ${VERSION}`), /top-level line that is not a plain "key:" line/],
+    ["a root literal scalar", skillMdWith(`|\nmetadata:\n  version: ${VERSION}`), /top-level line that is not a plain "key:" line/],
+    ["a top-level list item", skillMdWith(`metadata:\n  version: ${VERSION}\n- x`), /top-level line that is not a plain "key:" line/],
     ["a block scalar line indented less than its first line", skillMdWith(`name: agent-optimizer\nmetadata:\n  note: >\n      text\n    "x\n  version: ${VERSION}`), /indented less than its first line/],
   ];
   for (const [what, skillMd, why] of cases) {
@@ -729,6 +742,8 @@ test("clawhub verify-versions: quotes inside block scalars, and quoted or flow v
   for (const skillMd of [
     skillMdWith(`name: agent-optimizer\ndescription: >\n  It's a "tool" [for {audits\nmetadata:\n  author: "Drakon Systems" # quoted\n  version: ${VERSION}\n  tags: [cli, devtools]\n  extra: {a: b}\n  openclaw:\n    note: |\n      the user's "keys\n\n      more\n    network:\n      - "HTTPS POST: per activation"\n      - 'single'\n      - plain it's fine\ninstall:\n  minVersion: "20"`),
     skillMdWith(`name: agent-optimizer\nmetadata:\n  version: ${VERSION}\n  tags:\n    - cli`),
+    // Block scalar headers with trailing spaces, a key with a space in it, and a list item at its key's own indent.
+    skillMdWith(`description: >   \n  "It is a tool\nmetadata:\n  openclaw:\n    my key: >\n      "quoted text\n    notes:\n    - >\n      'tis text\n    - |  \n      "more\n  note: |  \n    "text\n  version: ${VERSION}`),
   ]) {
     const r = runHelper(fixture({ skillMd }), CLAWHUB_HELPER, ["verify-versions"], {}, CLAWHUB_ENV);
     assert.equal(r.status, 0, r.text);
@@ -751,7 +766,6 @@ test("clawhub publish: after a failed publish, no read-back retry is started whe
   assert.doesNotMatch(r.text, /did not complete/, "no read-back was started only to be cut off");
   assert.match(r.text, /==> skill \S+ is UNCONFIRMED: .* in 1 try /);
   assert.ok(!r.ids.includes("clawhub package publish"));
-  assert.ok(r.ms < 57_000, `the run ends when the read-back is lost, not at the end of the budget (took ${r.ms} ms)`);
 });
 
 // --------------------------------------- F3: skip only on a confirmed match

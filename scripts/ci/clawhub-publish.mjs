@@ -74,6 +74,10 @@ function need(env, name) {
  *     runs past its own line (see refuseMultiLineValues).
  * A version line under any other key, or at the top level, does not count.
  */
+// C0 controls other than tab (a lone CR among them), DEL, NEL, and every
+// non-ASCII character JS \s or YAML counts as a space or a line break.
+const UNREADABLE_CHAR_RE = /[\u0000-\u0008\u000A-\u001F\u007F\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/;
+
 function skillMetadataVersion(skillMd) {
   const lines = skillMd.replace(/^\uFEFF/, "").split(/\r?\n/);
   if (!/^---\s*$/.test(lines[0])) throw new Refusal("Refusing: SKILL.md has no front matter on its first line.");
@@ -81,11 +85,25 @@ function skillMetadataVersion(skillMd) {
   if (end === -1) throw new Refusal("Refusing: SKILL.md front matter is not closed.");
   const fm = lines.slice(1, end);
 
+  // This reader splits lines on LF and CRLF and takes space and tab as the only
+  // blanks. YAML readers also break lines on a lone CR, NEL, LS and PS, and
+  // none of them takes NBSP and the like as blank, so a front matter holding
+  // any such character is not read here at all.
+  const odd = fm.find((l) => UNREADABLE_CHAR_RE.test(l));
+  if (odd !== undefined) {
+    throw new Refusal(`Refusing: SKILL.md front matter has a control character, a lone carriage return or a non-ASCII space or line break in the line ${JSON.stringify(odd.slice(0, 60))}.`);
+  }
+
   // Another spelling of the same key would be a second metadata mapping to a
   // YAML reader, so it is refused instead of ignored.
   if (fm.some((l) => /^(["'])metadata\1\s*:/.test(l) || /^\?/.test(l))) {
     throw new Refusal("Refusing: SKILL.md front matter has a quoted or complex top-level key; write metadata as a plain key.");
   }
+  // The front matter must be a mapping written as plain "key:" lines in column
+  // 0. Anything else there (a root block scalar ">", a list, a stray value) is
+  // a document in which "metadata:" need not be a key at all.
+  const notKey = fm.find((l) => /^[^ \t#]/.test(l) && !isPlainKeyLine(l, 0));
+  if (notKey !== undefined) throw new Refusal(`Refusing: SKILL.md front matter has a top-level line that is not a plain "key:" line: ${JSON.stringify(notKey.slice(0, 60))}.`);
   const starts = fm.flatMap((l, i) => (/^metadata\s*:/.test(l) ? [i] : []));
   if (starts.length !== 1) throw new Refusal(`Refusing: expected one top-level metadata key in SKILL.md front matter, found ${starts.length}.`);
   if (!/^metadata:\s*(#.*)?$/.test(fm[starts[0]])) throw new Refusal("Refusing: SKILL.md metadata is not a block mapping.");
@@ -133,9 +151,12 @@ function isPlainKeyLine(line, indent) {
  * this line reader does not follow: a multi-line quoted or flow value can
  * contain a later "metadata:" or "  version:" line, which a YAML reader then
  * does not see as a key at all. Every quoted or flow value, at any depth, must
- * open and close on one line; anchors, tags and complex keys are refused.
- * Block scalars ("key: >", "key: |") are followed by indentation, and their
- * text is not inspected. Plain multi-line values need no rule here: YAML ends
+ * be one simple value that opens and closes on one line (no escapes, no
+ * nesting: valid YAML beyond that is refused too, on purpose); anchors,
+ * aliases, tags, quoted keys and complex keys are refused. Block scalars
+ * ("key: >", "- |") are followed by indentation and their text is not
+ * inspected; a header this reader does not recognise leaves the text to be
+ * inspected as lines, which can only refuse more. Plain multi-line values need no rule here: YAML ends
  * them at the first line that is not indented deeper than their key.
  */
 function refuseMultiLineValues(fm) {
@@ -157,8 +178,9 @@ function refuseMultiLineValues(fm) {
     }
     if (/^\s*#/.test(l)) continue;
     if (/^ *\t/.test(l)) refuse(l, "a tab in the indentation");
-    const body = l.slice(indent).replace(/^(?:-[ \t]+)+/, "").trimEnd();
-    const keyColumn = l.length - body.length;
+    const dashes = /^(?:-[ \t]+)*/.exec(l.slice(indent))[0];
+    const keyColumn = indent + dashes.length;
+    const body = l.slice(keyColumn).trimEnd();
     if (/^(?:\?|:)(?:[ \t]|$)/.test(body)) refuse(l, "a complex key");
     const opener = /^["'[{&!*]/.test(body) ? body : /:[ \t]+(["'[{&!*].*)$/.exec(body)?.[1];
     if (opener !== undefined) {
@@ -167,10 +189,14 @@ function refuseMultiLineValues(fm) {
         /^'[^']*'[ \t]*(?:#.*)?$/.test(opener) ||
         /^\[[^[\]{}"']*\][ \t]*(?:#.*)?$/.test(opener) ||
         /^\{[^[\]{}"']*\}[ \t]*(?:#.*)?$/.test(opener);
-      if (!closed) refuse(l, "a quoted or flow value that does not open and close on this line, a quoted key, an anchor, an alias or a tag");
+      if (!closed) refuse(l, "a quoted or flow value that is not one simple value closed on this line, or a quoted key, an anchor, an alias or a tag");
     }
-    if (/^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*[ \t]*:[ \t]+)?[|>][0-9+-]*[ \t]*(?:#.*)?$/.test(body)) {
-      scalarParent = keyColumn;
+    // "key: >" (the key may hold spaces): the text is indented deeper than the
+    // key. "- >": deeper than the dash. A bare ">" on its own line: deeper
+    // than the ">" is the most this reader can know, so that is what it skips.
+    const header = /^([A-Za-z0-9_][A-Za-z0-9_. -]*:[ \t]+)?[|>][0-9+-]*(?:[ \t]+#.*)?$/.exec(body);
+    if (header) {
+      scalarParent = header[1] === undefined && dashes !== "" ? indent + dashes.lastIndexOf("-") : keyColumn;
       scalarIndent = -1;
     }
   }
@@ -344,7 +370,7 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
     // would start it with the floor less whatever the timer overslept.
     const rest = readBy - Date.now();
     if (rest - pollSeconds * 1000 < RETRY_FLOOR_MS) break;
-    console.log(`${label}: read-back ${tries} gave no readable answer (${rb.detail}); trying again.`);
+    console.log(`${label}: read-back ${tries} gave no readable answer (${rb.detail}); next try in ${pollSeconds}s.`);
     sleep(pollSeconds * 1000);
   }
   if (rb.state === "published") {

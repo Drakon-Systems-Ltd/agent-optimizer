@@ -103,15 +103,16 @@ export function assertReleaseCommit(env = process.env, sourceCommit) {
   if (!/^[0-9a-f]{40}$/.test(eventSha)) {
     throw new Refusal("Refusing: this is a release run but GITHUB_SHA is not set to a full commit SHA, so the checkout cannot be tied to the release event. Nothing was published.");
   }
-  const r = run("git", ["rev-parse", "HEAD"], { timeoutMs: 30_000, echo: false });
+  const r = run("git", ["rev-parse", "HEAD"], { timeoutMs: 30_000 });
   const head = r.status === 0 ? r.stdout.trim() : "";
   if (!/^[0-9a-f]{40}$/.test(head)) {
     throw new Refusal("Refusing: this is a release run and the checked-out commit could not be read (git rev-parse HEAD). Nothing was published.");
   }
-  for (const [what, sha] of [["the checked-out commit", head], ["SOURCE_COMMIT", sourceCommit]]) {
-    if (sha !== undefined && sha !== eventSha) {
-      throw new Refusal(`Refusing: ${what} is ${sha}, but the release event is for commit ${eventSha}. The tag does not point at the commit this release run was started for. Nothing was published.`);
-    }
+  if (head !== eventSha) {
+    throw new Refusal(`Refusing: the checked-out commit is ${head}, but the release event is for commit ${eventSha}. The tag does not point at the commit this release run was started for. Nothing was published.`);
+  }
+  if (sourceCommit !== undefined && sourceCommit !== eventSha) {
+    throw new Refusal(`Refusing: SOURCE_COMMIT is ${sourceCommit}, but the release event is for commit ${eventSha} (which is what is checked out). Nothing was published.`);
   }
   console.log(`release run: checked-out commit ${head} is the release event's commit.`);
 }
