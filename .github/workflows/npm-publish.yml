@@ -6,8 +6,18 @@ name: npm publish
 #
 # Runs on a published GitHub release, or by hand (workflow_dispatch) with a
 # version, which checks out the tag v<version>. That is how older releases
-# whose tags predate this file get published. Idempotent: a version npm already
-# has is skipped, not failed.
+# whose tags predate this file get published.
+#
+# The tag, probe and publish logic is scripts/ci/npm-publish.mjs, tested offline
+# by scripts/ci/publish-workflows.contract.mjs (run in ci.yml). The job takes that
+# helper from the workflow's OWN commit (github.workflow_sha) before the tag is
+# checked out, so a dispatch for an older tag still runs the current logic.
+#
+# Probe: version found = skip; npm's clean E404 = publish; any other error is
+# retried (3 tries) and then fails the job before the build. It is never read as
+# "absent". If the publish itself fails, the registry is probed once more: green
+# only when this version is on npm with the same dist.integrity as the tarball
+# packed here; a different integrity, or an absent version, is red.
 #
 # Gates mirror ci.yml (build, vitest, docs contracts, plugin build, pack +
 # manifest check), and the exact tarball that was checked is the one published.
@@ -34,30 +44,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Resolve and validate tag
-        id: tag
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_VERSION: ${{ inputs.version }}
+      - name: Check out the workflow's own commit (publish helper)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Keep the publish helper outside the workspace
         run: |
           set -euo pipefail
-          if [ -n "${RELEASE_TAG:-}" ]; then tag="$RELEASE_TAG"; else tag="v${INPUT_VERSION#v}"; fi
-          # Whole-string match (bash [[ =~ ]]), so a multi-line value can't pass.
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Refusing: '$tag' is not a v<semver> tag." >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v5
-        with:
-          ref: refs/tags/${{ steps.tag.outputs.tag }}
-          persist-credentials: false
+          tools="$RUNNER_TEMP/publish-tools"
+          mkdir -p "$tools"
+          cp scripts/ci/publish-common.mjs scripts/ci/npm-publish.mjs "$tools/"
+          echo "PUBLISH_TOOLS=$tools" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Resolve and validate tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: node "$PUBLISH_TOOLS/npm-publish.mjs" resolve-tag
+
+      - name: Check out the tag
+        uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
 
       # Trusted publishing needs npm >= 11.5.1.
       - run: npm install -g npm@^11.5.1 && npm --version
@@ -69,16 +86,7 @@ jobs:
 
       - name: Skip if this version is already on npm
         id: exists
-        run: |
-          set -euo pipefail
-          name=$(node -p "require('./package.json').name")
-          version=$(node -p "require('./package.json').version")
-          if npm view "$name@$version" version >/dev/null 2>&1; then
-            echo "$name@$version is already on npm; skipping."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: node "$PUBLISH_TOOLS/npm-publish.mjs" probe
 
       # --- same gates as ci.yml ---
       - if: steps.exists.outputs.skip == 'false'
@@ -134,6 +142,7 @@ jobs:
           echo "tgz=${tgz[0]}" >> "$GITHUB_OUTPUT"
 
       - if: steps.exists.outputs.skip == 'false'
+        name: Publish the checked tarball
         env:
           TGZ: ${{ steps.pack.outputs.tgz }}
-        run: npm publish "$TGZ" --access public
+        run: node "$PUBLISH_TOOLS/npm-publish.mjs" publish "$TGZ"
