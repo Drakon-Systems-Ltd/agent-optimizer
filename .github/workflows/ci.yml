@@ -34,6 +34,8 @@ jobs:
       # *.contract.mjs files are node:test suites outside Vitest's glob.
       - run: node --test scripts/docs-contract/buy-help-tiers.contract.mjs
       - run: node --test scripts/docs-contract/contributor-node-toolchain.contract.mjs
+      # Publish-workflow logic against stub clawhub/npm executables; offline.
+      - run: node --test scripts/ci/publish-workflows.contract.mjs
 
       # openclaw-plugin/ has no lockfile and the root lockfile lacks typebox, so
       # the plugin's devDependencies are installed into openclaw-plugin/ (same as
