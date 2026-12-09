@@ -1,11 +1,29 @@
 name: Publish to ClawHub
 
 # Publishes BOTH the skill (skills/agent-optimizer) and the OpenClaw plugin
-# (openclaw-plugin/) to ClawHub when a GitHub Release is published — version taken
-# from the release tag — or on manual dispatch. Idempotent: a version that already
-# exists on ClawHub is skipped, not failed, so re-runs and same-version releases go
-# green. This workflow covers ClawHub only; npm is published by npm-publish.yml
-# (npm trusted publishing, same release trigger).
+# (openclaw-plugin/) to ClawHub when a GitHub Release is published (version taken
+# from the release tag), or on manual dispatch with a version, which publishes the
+# tag v<version>. The tag is published as it is: its SKILL.md metadata version,
+# openclaw-plugin/package.json and openclaw.plugin.json must already equal the
+# version. Nothing is rewritten. This workflow covers ClawHub only; npm is
+# published by npm-publish.yml (npm trusted publishing, same release trigger).
+#
+# The logic is scripts/ci/clawhub-publish.mjs, tested offline by
+# scripts/ci/publish-workflows.contract.mjs (run in ci.yml). The job takes that helper
+# from the workflow's OWN commit (github.workflow_sha) before the tag is checked
+# out, so a dispatch for an older tag still runs the current logic.
+#
+# Outcomes:
+#   green  ClawHub reports both exact versions as published (now, or before).
+#   red, exit 2 "pending"  a version is still in ClawHub's checks after the
+#          bounded wait. It is not confirmed public; re-run later.
+#   red, exit 1  anything else. A failing publish is skipped only when a registry
+#          read-back shows this exact slug/package at this exact version as
+#          published; error text alone never produces a skip.
+# A pending skill does not hold the plugin back: the plugin is still submitted
+# and the run ends "pending". A failed skill stops the run.
+# Known limit: that skip compares name and version only. ClawHub's read-back
+# gives no content hash, so it cannot prove the registry copy equals this tag.
 #
 # Trigger note: for `release` events GitHub uses the workflow file *as it exists at
 # the commit the release tag points to*. A release whose tag predates this file will
@@ -20,8 +38,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (e.g. 0.14.0). Defaults to the latest tag."
-        required: false
+        description: "Version to publish (e.g. 0.17.1). The tag v<version> must exist."
+        required: true
 
 permissions:
   contents: read
@@ -42,17 +60,49 @@ env:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Worst case inside the helper is about 30 minutes (skill wait + plugin wait).
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
+      - name: Check out the workflow's own commit (publish helper)
+        uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Keep the publish helper outside the workspace
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/publish-tools"
+          mkdir -p "$tools"
+          cp scripts/ci/publish-common.mjs scripts/ci/clawhub-publish.mjs "$tools/"
+          echo "PUBLISH_TOOLS=$tools" >> "$GITHUB_ENV"
 
       - uses: actions/setup-node@v5
         with:
           node-version: 22
 
+      - name: Resolve and validate tag
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: node "$PUBLISH_TOOLS/clawhub-publish.mjs" resolve-tag
+
+      - name: Check out the tag
+        uses: actions/checkout@v5
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Tag content must already carry the version
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: node "$PUBLISH_TOOLS/clawhub-publish.mjs" verify-versions
+
+      # Pinned: the helper relies on this version's wait flags, JSON output and
+      # publication read-backs. Bump it together with the helper and its tests.
       - name: Install ClawHub CLI
-        run: npm i -g clawhub
+        run: npm i -g clawhub@0.27.0
 
       - name: Build plugin dist
         # dist/index.js is gitignored, so the plugin must be built in CI before it
@@ -65,60 +115,14 @@ jobs:
       - name: Publish to ClawHub (skill + plugin)
         env:
           CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          RELEASE_BODY: ${{ github.event.release.body }}
-          INPUT_VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          CHANGELOG: ${{ github.event.release.body }}
+          WAIT_TIMEOUT_SECONDS: "600"
         run: |
           set -euo pipefail
           test -n "$CLAWHUB_TOKEN" || { echo "CLAWHUB_TOKEN secret is not set"; exit 1; }
           clawhub login --token "$CLAWHUB_TOKEN" --label "github-actions ${GITHUB_REPOSITORY}"
-
-          TAG="${RELEASE_TAG:-${INPUT_VERSION:-$(git describe --tags --abbrev=0)}}"
-          VERSION="${TAG#v}"
-          CHANGELOG="${RELEASE_BODY:-Release v${VERSION} — see CHANGELOG.md in the source repo.}"
-          echo "Publishing ClawHub artifacts at version ${VERSION}"
-
-          # Publish idempotently: an "already exists" for this version is a no-op
-          # (green), any other failure is fatal.
-          publish_or_skip() {
-            local kind="$1"; shift
-            local out
-            if out=$("$@" 2>&1); then
-              echo "$out"
-              echo "==> ${kind} ${VERSION} published."
-            else
-              echo "$out"
-              if echo "$out" | grep -qi "already exists"; then
-                echo "==> ${kind} ${VERSION} already on ClawHub — skipping (idempotent)."
-              else
-                echo "==> ${kind} publish failed."
-                return 1
-              fi
-            fi
-          }
-
-          # --- Skill --- (keep SKILL.md's version metadata in step with the tag;
-          # artifact only, nothing is committed back)
-          sed -i "s/^  version: .*/  version: ${VERSION}/" "$SKILL_PATH/SKILL.md"
-          publish_or_skip "skill" \
-            clawhub --no-input skill publish "$SKILL_PATH" \
-              --slug "$SKILL_SLUG" \
-              --name "$SKILL_NAME" \
-              --version "$VERSION" \
-              --changelog "$CHANGELOG" \
-              --source-repo "$GITHUB_REPOSITORY" \
-              --source-commit "$GITHUB_SHA" \
-              --source-path "$SKILL_PATH"
-
-          # --- Plugin --- (keep the package.json + manifest versions in step with
-          # the tag; artifact only)
-          VERSION="$VERSION" node -e "for (const f of ['package.json','openclaw.plugin.json']) { const p = process.env.PLUGIN_PATH + '/' + f; const j = require('./' + p); j.version = process.env.VERSION; require('fs').writeFileSync(p, JSON.stringify(j, null, 2) + '\n'); }"
-          publish_or_skip "plugin" \
-            clawhub --no-input package publish "$PLUGIN_PATH" \
-              --owner "$PLUGIN_OWNER" \
-              --display-name "$PLUGIN_DISPLAY_NAME" \
-              --version "$VERSION" \
-              --changelog "$CHANGELOG" \
-              --topics "$PLUGIN_TOPICS"
-
-          echo "ClawHub publish complete for ${VERSION}."
+          # The commit that was checked out and built, not the triggering SHA.
+          SOURCE_COMMIT=$(git rev-parse HEAD)
+          export SOURCE_COMMIT
+          node "$PUBLISH_TOOLS/clawhub-publish.mjs" publish
