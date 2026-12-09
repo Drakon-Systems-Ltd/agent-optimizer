@@ -21,11 +21,14 @@
 //     read-back), a later read-back that cannot be read does not turn that
 //     into "failed": the run ends pending. Only a registry answer (published,
 //     failed, absent) changes a known pending state.
-//   * A failing publish whose read-back cannot be read is "UNCONFIRMED": red,
-//     and worded apart from a publish the registry reports as failed or absent.
-//     The publish command's error text is never read, for any outcome.
-//   * The wait is a budget: no read-back retry starts after it is spent, and a
-//     retry's own timeout is cut to what is left of it.
+//   * A failing publish whose read-back gives no readable answer is
+//     "UNCONFIRMED": red, and worded apart from a publish the registry reports
+//     as failed or absent. (For a skill, 0.27.0's read-back cannot say "absent":
+//     a version that is not there and a registry that cannot be reached both
+//     make the read-back command fail, so both end here.) The publish
+//     command's error text is never read, for any outcome.
+//   * The wait is a budget: no read-back retry starts with less than a few
+//     seconds of it left, and a retry's own timeout is cut to what is left.
 //
 // Exit codes: 0 published or confirmed already published, 1 failed or refused,
 // 2 pending.
@@ -55,17 +58,24 @@ function need(env, name) {
  * parser (zero dependencies), so the accepted shape is narrow on purpose and
  * anything else is refused:
  *   - the file's first line is "---" and a later line "---" closes the block;
- *   - exactly one top-level "metadata:" key, written as a block mapping;
- *   - exactly one "  version: <value>" line (two spaces) inside that mapping.
+ *   - exactly one top-level "metadata:" key, unquoted, written as a block
+ *     mapping whose children are indented two spaces;
+ *   - exactly one "  version: <value>" line (two spaces) inside that mapping,
+ *     its value one plain or quoted word, with an optional trailing comment.
  * A version line under any other key, or at the top level, does not count.
  */
 function skillMetadataVersion(skillMd) {
-  const lines = skillMd.split(/\r?\n/);
-  if (lines[0] !== "---") throw new Refusal("Refusing: SKILL.md has no front matter on its first line.");
+  const lines = skillMd.replace(/^\uFEFF/, "").split(/\r?\n/);
+  if (!/^---\s*$/.test(lines[0])) throw new Refusal("Refusing: SKILL.md has no front matter on its first line.");
   const end = lines.findIndex((l, i) => i > 0 && /^---\s*$/.test(l));
   if (end === -1) throw new Refusal("Refusing: SKILL.md front matter is not closed.");
   const fm = lines.slice(1, end);
 
+  // Another spelling of the same key would be a second metadata mapping to a
+  // YAML reader, so it is refused instead of ignored.
+  if (fm.some((l) => /^(["'])metadata\1\s*:/.test(l) || /^\?/.test(l))) {
+    throw new Refusal("Refusing: SKILL.md front matter has a quoted or complex top-level key; write metadata as a plain key.");
+  }
   const starts = fm.flatMap((l, i) => (/^metadata\s*:/.test(l) ? [i] : []));
   if (starts.length !== 1) throw new Refusal(`Refusing: expected one top-level metadata key in SKILL.md front matter, found ${starts.length}.`);
   if (!/^metadata:\s*(#.*)?$/.test(fm[starts[0]])) throw new Refusal("Refusing: SKILL.md metadata is not a block mapping.");
@@ -75,14 +85,17 @@ function skillMetadataVersion(skillMd) {
   const block = [];
   for (const l of fm.slice(starts[0] + 1)) {
     if (/^\s*(#.*)?$/.test(l)) continue;
-    if (/^\S/.test(l)) break;
+    if (/^[^ \t]/.test(l)) break;
     block.push(l);
+  }
+  if (block.length > 0 && (!/^ {2}\S/.test(block[0]) || block.some((l) => !/^ {2}/.test(l)))) {
+    throw new Refusal("Refusing: SKILL.md metadata children must be indented two spaces.");
   }
   const hits = block.filter((l) => /^ {2}version\s*:/.test(l));
   if (hits.length !== 1) throw new Refusal(`Refusing: expected one metadata.version line in SKILL.md, found ${hits.length}.`);
-  const value = hits[0].replace(/^ {2}version\s*:\s*/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
-  if (value === "") throw new Refusal("Refusing: SKILL.md metadata.version is empty.");
-  return value;
+  const m = /^ {2}version\s*:[ \t]+(?:"([^"]+)"|'([^']+)'|([^\s#"'][^\s"']*))[ \t]*(?:#.*)?$/.exec(hits[0]);
+  if (!m) throw new Refusal("Refusing: SKILL.md metadata.version is empty or is not one plain or quoted word.");
+  return m[1] ?? m[2] ?? m[3];
 }
 
 /**
@@ -111,10 +124,14 @@ function verifyVersions({ version, skillPath, pluginPath }) {
 
 const clawhub = (args, opts) => run("clawhub", ["--no-input", ...args], opts);
 
-// Longest one read-back may take, and how many times a read-back that could
-// not be read is tried after a FAILED publish command.
+// Longest one read-back may take. After a FAILED publish command, a read-back
+// that gives no readable answer is tried up to READBACK_TRIES times, all inside
+// one READBACK_TIMEOUT_MS, so that path costs no more than one read-back did.
+// No retry is started with less than RETRY_FLOOR_MS of budget left: it could
+// not finish, and would only leave a timeout line in the log.
 const READBACK_TIMEOUT_MS = 60_000;
 const READBACK_TRIES = 3;
+const RETRY_FLOOR_MS = 5_000;
 
 /**
  * Registry state of one exact skill version.
@@ -163,7 +180,11 @@ function readBackPackage({ name, version }, timeoutMs = READBACK_TIMEOUT_MS) {
  *   readBack  (timeoutMs) => { state, detail }
  *   waitSeconds / pollSeconds  budget for waiting on a pending version
  *   cliWaits  true when the publish command already waits (--wait): the budget
- *             then runs from the start of that command, not from its return
+ *             then runs from the start of that command (upload included), not
+ *             from its return. In 0.27.0 `package publish --wait` exits 0 only
+ *             once published, so an exit 0 that is not "published" is not
+ *             expected from it; if it happens, it gets one read-back and
+ *             whatever is left of the budget, never a second full wait.
  *
  * Only registry answers decide. `state` is one of published, pending, failed,
  * absent, unknown; "unknown" means the read-back could not be read (command
@@ -190,11 +211,11 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
     let last;
     for (;;) {
       // The first read-back always runs, with the full read-back timeout: one
-      // observation is needed to decide at all. A retry starts only while
-      // budget is left, and may not outlive it. A retry that the deadline cut
-      // off is not an observation: the one before it stands.
+      // observation is needed to decide at all. A retry starts only while a
+      // usable amount of budget is left, and may not outlive it. A retry that
+      // the deadline cut off is not an observation: the one before it stands.
       const left = deadline - Date.now();
-      if (last !== undefined && left <= 0) break;
+      if (last !== undefined && left < RETRY_FLOOR_MS) break;
       const seen = readBack(last === undefined ? READBACK_TIMEOUT_MS : Math.min(READBACK_TIMEOUT_MS, left));
       if (seen.state === "unknown" && last !== undefined && Date.now() >= deadline) break;
       last = seen;
@@ -224,15 +245,20 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
   }
 
   // The publish command failed. Only the registry can turn that into a skip or
-  // into "pending"; the command's own error text is not read. A read-back that
-  // cannot be read is tried again a bounded number of times.
+  // into "pending"; the command's own error text is not read. A read-back with
+  // no readable answer is tried again, inside one read-back's worth of time.
   console.log(`${label}: publish command exited ${r.status}; reading the registry back.`);
+  const readBy = Date.now() + READBACK_TIMEOUT_MS;
   let rb;
-  for (let attempt = 1; ; attempt++) {
-    rb = readBack(READBACK_TIMEOUT_MS);
-    if (rb.state !== "unknown" || attempt >= READBACK_TRIES) break;
-    console.log(`${label}: read-back ${attempt}/${READBACK_TRIES} could not be read (${rb.detail}); trying again.`);
-    sleep(pollSeconds * 1000);
+  let tries = 0;
+  for (;;) {
+    rb = readBack(Math.max(1, readBy - Date.now()));
+    tries++;
+    if (rb.state !== "unknown" || tries >= READBACK_TRIES) break;
+    const rest = readBy - Date.now();
+    if (rest < RETRY_FLOOR_MS) break;
+    console.log(`${label}: read-back ${tries} gave no readable answer (${rb.detail}); trying again.`);
+    sleep(Math.min(pollSeconds * 1000, rest - RETRY_FLOOR_MS));
   }
   if (rb.state === "published") {
     console.log(`==> ${label} is already on ClawHub (read-back: ${rb.detail}); skipping.`);
@@ -243,7 +269,7 @@ function publishOne({ label, args, timeoutMs, readBack, waitSeconds, pollSeconds
     return EXIT_PENDING;
   }
   if (rb.state === "unknown") {
-    console.error(`==> ${label} is UNCONFIRMED: the publish command failed and the registry could not be read back in ${READBACK_TRIES} tries (read-back: ${rb.detail}). It may or may not have been submitted. Not counted as published or as pending; check ClawHub before re-running.`);
+    console.error(`==> ${label} is UNCONFIRMED: the publish command failed and the registry gave no readable answer for this version in ${tries} ${tries === 1 ? "try" : "tries"} (read-back: ${rb.detail}). Not counted as published or as pending. Either this version is not on ClawHub or the registry could not be read; check ClawHub before re-running.`);
     return EXIT_FAILED;
   }
   console.error(`==> ${label} publish failed (read-back: ${rb.detail}).`);
