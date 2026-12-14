@@ -15,8 +15,11 @@ import { tmpdir } from "os";
 
 // Release-version regression (rolling issue #37): the version in the repo's
 // package.json is the release version, and the tarball `npm pack` produces must
-// carry it in every manifest it ships and in what the shipped CLI prints for
-// --version.
+// carry it in every manifest it ships and in what the command it installs
+// prints for --version. That command is whatever file the PACKED package.json
+// names in `bin` for "agent-optimizer" — resolved from the archive's own
+// manifest, never assumed to be dist/cli.js — so a bin entry moved to another
+// file is followed to that file.
 //
 // Everything is read back out of a real .tgz, never from the working tree:
 //   - the real archive is `npm run build` (tsc) + `npm pack` of this repo;
@@ -31,7 +34,9 @@ import { tmpdir } from "os";
 // the tarball's file list, and the plugin bundle. `npm pack` runs with
 // --ignore-scripts because prepack also bundles the OpenClaw plugin, whose build
 // dependencies are not installed when Vitest runs; no manifest and no part of
-// dist/cli.js comes from that step.
+// dist/cli.js comes from that step. The archive CI finally packs WITH prepack
+// is checked by verify-pack-manifest.mjs for the same three manifest versions
+// and for the presence of its bin target; it is not executed there.
 
 const REPO = process.cwd();
 const RELEASE: string = JSON.parse(readFileSync(join(REPO, "package.json"), "utf-8")).version;
@@ -40,7 +45,9 @@ const ROOT_MANIFEST = "package.json";
 const PLUGIN_PACKAGE = "openclaw-plugin/package.json";
 const PLUGIN_MANIFEST = "openclaw-plugin/openclaw.plugin.json";
 const CLI = "dist/cli.js";
-const CLI_VERSION = `${CLI} --version`;
+const BIN_NAME = "agent-optimizer";
+/** What the file the packed manifest installs as `agent-optimizer` prints for --version. */
+const BIN_VERSION = `bin ${BIN_NAME} --version`;
 
 type Versions = Record<string, string>;
 
@@ -48,7 +55,7 @@ const allAt = (version: string): Versions => ({
   [ROOT_MANIFEST]: version,
   [PLUGIN_PACKAGE]: version,
   [PLUGIN_MANIFEST]: version,
-  [CLI_VERSION]: version,
+  [BIN_VERSION]: version,
 });
 
 let TMP: string;
@@ -90,17 +97,33 @@ function unpack(tgz: string, into: string): string {
   return join(into, "package");
 }
 
-/** The versions an archive carries: its three manifests and what its CLI prints. */
+/**
+ * The file a packed package.json installs as the `agent-optimizer` command,
+ * relative to the package root. `bin` is either a string (one command, named
+ * after the package) or a map of command names; a map without an
+ * `agent-optimizer` entry installs no such command and is an error.
+ */
+function binTarget(manifest: { bin?: unknown }): string {
+  const { bin } = manifest;
+  const target = typeof bin === "string" ? bin : (bin as Record<string, unknown> | null | undefined)?.[BIN_NAME];
+  if (typeof target !== "string" || !target) {
+    throw new Error(`packed package.json has no bin entry for "${BIN_NAME}" (bin is ${JSON.stringify(bin)})`);
+  }
+  return target;
+}
+
+/** The versions an archive carries: its three manifests and what its installed command prints. */
 function versionsIn(tgz: string, into: string): Versions {
   const pkgDir = unpack(tgz, into);
   const manifest = (rel: string): string => JSON.parse(readFileSync(join(pkgDir, rel), "utf-8")).version;
+  const bin = binTarget(JSON.parse(readFileSync(join(pkgDir, ROOT_MANIFEST), "utf-8")));
 
   // The archive ships no node_modules. Point the unpacked package at the repo's
   // installed runtime dependencies so its CLI can start; nothing is installed.
   symlinkSync(join(REPO, "node_modules"), join(pkgDir, "node_modules"), "dir");
   const home = join(into, "home");
   mkdirSync(home);
-  const cli = run(process.execPath, [join(pkgDir, CLI), "--version"], {
+  const cli = run(process.execPath, [join(pkgDir, bin), "--version"], {
     cwd: pkgDir,
     env: { PATH: process.env.PATH, HOME: home, NO_COLOR: "1", FORCE_COLOR: "0" },
   });
@@ -109,7 +132,7 @@ function versionsIn(tgz: string, into: string): Versions {
     [ROOT_MANIFEST]: manifest(ROOT_MANIFEST),
     [PLUGIN_PACKAGE]: manifest(PLUGIN_PACKAGE),
     [PLUGIN_MANIFEST]: manifest(PLUGIN_MANIFEST),
-    [CLI_VERSION]: cli.trim(),
+    [BIN_VERSION]: cli.trim(),
   };
 }
 
@@ -121,10 +144,23 @@ function fixtureVersions(name: string, mutate: (pkgDir: string) => void): Versio
   return versionsIn(pack(pkgDir, join(TMP, name, "out")), join(TMP, name, "unpacked"));
 }
 
-function setVersion(pkgDir: string, rel: string, version: string): void {
+function setFields(pkgDir: string, rel: string, fields: Record<string, unknown>): void {
   const path = join(pkgDir, rel);
-  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf-8")), version }, null, 2));
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf-8")), ...fields }, null, 2));
 }
+
+function setVersion(pkgDir: string, rel: string, version: string): void {
+  setFields(pkgDir, rel, { version });
+}
+
+/** A file under dist/ (so it is packed) that prints a version of its own. */
+const WRAPPER = "dist/stale-wrapper.js";
+function writeWrapper(pkgDir: string): void {
+  writeFileSync(join(pkgDir, WRAPPER), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(OTHER)});\n`);
+}
+
+/** dist/cli.js as a fixture's archive shipped it. */
+const packedCli = (name: string): string => readFileSync(join(TMP, name, "unpacked", "package", CLI), "utf-8");
 
 const OTHER = "9.9.9-fixture";
 
@@ -147,7 +183,7 @@ afterAll(() => {
 });
 
 describe("packed release version — the real archive", () => {
-  it("carries the package.json release version in every shipped manifest and in dist/cli.js --version", () => {
+  it("carries the package.json release version in every shipped manifest and in its bin command's --version", () => {
     expect(RELEASE).toMatch(/^\d+\.\d+\.\d+/);
     expect(versionsIn(REAL_TGZ, join(TMP, "real", "unpacked"))).toEqual(allAt(RELEASE));
   }, 120_000);
@@ -156,7 +192,7 @@ describe("packed release version — the real archive", () => {
 describe("packed release version — mismatch fixtures built from the real archive", () => {
   it("a packed root package.json at another version shows in the manifest and in the shipped CLI's --version", () => {
     const got = fixtureVersions("root-manifest", (dir) => setVersion(dir, ROOT_MANIFEST, OTHER));
-    expect(got).toEqual({ ...allAt(RELEASE), [ROOT_MANIFEST]: OTHER, [CLI_VERSION]: OTHER });
+    expect(got).toEqual({ ...allAt(RELEASE), [ROOT_MANIFEST]: OTHER, [BIN_VERSION]: OTHER });
   }, 120_000);
 
   it("a packed openclaw-plugin/package.json at another version shows as that manifest alone", () => {
@@ -173,6 +209,34 @@ describe("packed release version — mismatch fixtures built from the real archi
     const got = fixtureVersions("stale-cli", (dir) =>
       writeFileSync(join(dir, CLI), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(OTHER)});\n`),
     );
-    expect(got).toEqual({ ...allAt(RELEASE), [CLI_VERSION]: OTHER });
+    expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
+  }, 120_000);
+
+  it("a packed bin entry moved to a file that prints its own version shows as --version, with dist/cli.js untouched", () => {
+    const got = fixtureVersions("moved-bin", (dir) => {
+      writeWrapper(dir);
+      setFields(dir, ROOT_MANIFEST, { bin: { [BIN_NAME]: `./${WRAPPER}` } });
+    });
+    expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
+    // The original entry point is still shipped, byte for byte: only the
+    // manifest's bin entry says it is no longer the command users get.
+    expect(packedCli("moved-bin")).toBe(readFileSync(join(PRISTINE, CLI), "utf-8"));
+  }, 120_000);
+
+  it("the string form of bin is followed to its file as well", () => {
+    const got = fixtureVersions("string-bin", (dir) => {
+      writeWrapper(dir);
+      setFields(dir, ROOT_MANIFEST, { bin: WRAPPER });
+    });
+    expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
+    expect(packedCli("string-bin")).toBe(readFileSync(join(PRISTINE, CLI), "utf-8"));
+  }, 120_000);
+
+  it("a packed manifest with no agent-optimizer bin entry is an error, not a fallback to dist/cli.js", () => {
+    const noEntry = /packed package\.json has no bin entry for "agent-optimizer"/;
+    expect(() =>
+      fixtureVersions("renamed-bin", (dir) => setFields(dir, ROOT_MANIFEST, { bin: { "something-else": CLI } })),
+    ).toThrow(noEntry);
+    expect(() => fixtureVersions("no-bin", (dir) => setFields(dir, ROOT_MANIFEST, { bin: undefined }))).toThrow(noEntry);
   }, 120_000);
 });

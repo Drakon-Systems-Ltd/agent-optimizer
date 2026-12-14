@@ -6,9 +6,11 @@
 // fixture root: fake manifests, CHANGELOG, README, SKILL.md, built constant
 // modules and a Vitest JSON report. One fixture is consistent; every other
 // case breaks exactly one thing and expects exit 1 with the message that says
-// what to change. The last case runs the script against THIS repo with a
-// synthetic report, pinning the real files' format (needs `npm run build`
-// first, like the gate itself; CI builds before this runs).
+// what to change — or hides, moves or decorates one thing, to pin that only
+// visible Markdown, the summary line and whole version tokens count. The last
+// case runs the script against THIS repo with a synthetic report, pinning the
+// real files' format (needs `npm run build` first, like the gate itself; CI
+// builds before this runs).
 //
 // Named *.contract.mjs, like scripts/docs-contract/, so Vitest's default glob
 // (**/*.test.*) does not collect this node:test file — it must not change the
@@ -37,8 +39,10 @@ const README = `# Fixture
 
 [![tests](https://img.shields.io/badge/tests-${TESTS}-brightgreen)](https://example.invalid)
 
-**Summary.** Auditor modules, ${TESTS} tests, 25 optimize dimensions. Current to OpenClaw v${OPENCLAW} and Hermes Agent ${HERMES}.
+**Multi-system: A + B (read-only).** Auditor modules, ${TESTS} tests, 25 optimize dimensions. Current to OpenClaw v${OPENCLAW} and Hermes Agent ${HERMES}.
 `;
+const BADGE_LINE = README.split("\n")[2];
+const SUMMARY_LINE = README.split("\n")[4];
 const SKILL = `# Skill
 
 Current to OpenClaw v${OPENCLAW} and Hermes Agent ${HERMES} (named profiles audited too).
@@ -77,9 +81,10 @@ after(() => {
 
 /**
  * Run the gate against a fixture root. `files` overrides the consistent tree
- * (null deletes a file); `report` overrides fields of the green Vitest report.
+ * (null deletes a file); `report` overrides fields of the green Vitest report;
+ * `reportJson` replaces the report file's whole text.
  */
-function check({ files = {}, report = {} } = {}) {
+function check({ files = {}, report = {}, reportJson } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "release-consistency-"));
   fixtureDirs.push(dir);
   for (const [rel, text] of Object.entries({ ...baseFiles(), ...files })) {
@@ -88,13 +93,20 @@ function check({ files = {}, report = {} } = {}) {
     writeFileSync(join(dir, rel), text);
   }
   const reportPath = join(dir, "vitest.json");
-  writeFileSync(reportPath, JSON.stringify({ ...GREEN_REPORT, ...report }));
+  writeFileSync(reportPath, reportJson ?? JSON.stringify({ ...GREEN_REPORT, ...report }));
   return run(["--vitest-json", reportPath, "--root", dir]);
 }
+
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function run(argv) {
   const r = spawnSync(process.execPath, [SCRIPT, ...argv], { encoding: "utf8" });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+}
+
+function assertPasses(r) {
+  assert.equal(r.status, 0, `expected exit 0, got ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.equal(r.stderr, "");
 }
 
 /** Exit 1, exactly one problem reported, and it matches `pattern`. */
@@ -116,16 +128,58 @@ test("a dated CHANGELOG heading counts", () => {
   assert.equal(r.status, 0, r.stderr);
 });
 
+test("a CHANGELOG heading dated after an en dash or an em dash counts", () => {
+  for (const dash of ["\u2013", "\u2014"]) {
+    assertPasses(check({ files: { "CHANGELOG.md": `## [Unreleased]\n\n## [${VERSION}] ${dash} 2030-02-03\n` } }));
+  }
+});
+
+test("a CHANGELOG heading with something other than a date after it does not count", () => {
+  for (const tail of [" - soon", " 2030-02-03", " -- 2030-02-03", "-rc.1"]) {
+    const r = check({ files: { "CHANGELOG.md": `## [Unreleased]\n\n## [${VERSION}]${tail}\n` } });
+    assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading/);
+  }
+});
+
+test("a CHANGELOG heading inside an HTML comment or a fenced code block does not count", () => {
+  const hidden = {
+    "one-line comment": `<!-- ## [${VERSION}] -->`,
+    "multi-line comment": `<!--\n## [${VERSION}]\n\n- Draft.\n-->`,
+    "backtick fence": `\`\`\`markdown\n## [${VERSION}]\n\`\`\``,
+    "tilde fence": `~~~\n## [${VERSION}]\n~~~`,
+    "longer fence holding a shorter one": `\`\`\`\`\n\`\`\`\n## [${VERSION}]\n\`\`\`\n\`\`\`\``,
+    "comment that is never closed": `<!-- draft\n## [${VERSION}]`,
+  };
+  for (const [what, block] of Object.entries(hidden)) {
+    const r = check({ files: { "CHANGELOG.md": `# Changelog\n\n## [Unreleased]\n\n${block}\n\n## [1.2.2] - 2030-01-01\n` } });
+    assert.equal(r.status, 1, `${what}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .*HTML comments and code blocks do not count/);
+  }
+});
+
+test("a visible CHANGELOG heading after a closed comment or code block counts", () => {
+  const before = {
+    "comment": "<!-- release notes below -->",
+    "comment marker inside a code block": "```html\n<!-- not a comment: this is code\n```",
+    "fence marker inside a comment": "<!--\n```\n-->",
+    "inline code that looks like a fence": "```not a fence``` and more text",
+  };
+  for (const [what, block] of Object.entries(before)) {
+    const r = check({ files: { "CHANGELOG.md": `# Changelog\n\n${block}\n\n## [${VERSION}]\n` } });
+    assert.equal(r.status, 0, `${what}: expected exit 0\n${r.stdout}${r.stderr}`);
+  }
+});
+
 test("CHANGELOG without a section for this version fails", () => {
   // Neighbouring versions, a longer version with the same prefix and a deeper
   // heading level are not this version's section.
   const r = check({ files: { "CHANGELOG.md": `## [Unreleased]\n\n## [1.2.30]\n\n### [${VERSION}]\n\n## [1.2.2]\n` } });
-  assertSingleFailure(r, /CHANGELOG\.md has no "## \[1\.2\.3\]" section heading .* Add a "## \[1\.2\.3\]" heading/);
+  assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .* Add a "## \[1\.2\.3\]" heading/);
 });
 
 test("CHANGELOG with only [Unreleased] fails", () => {
   const r = check({ files: { "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n- Something.\n" } });
-  assertSingleFailure(r, /CHANGELOG\.md has no "## \[1\.2\.3\]" section heading .*\[Unreleased\] does not count/);
+  assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .*\(\[Unreleased\], HTML comments and code blocks do not count\)/);
 });
 
 test("a wrong badge count fails and names the badge line", () => {
@@ -140,17 +194,117 @@ test("a wrong summary count fails and names the summary line", () => {
 
 test("a missing badge fails instead of passing silently", () => {
   const r = check({ files: { "README.md": README.replace(/^\[!\[tests\].*\n/m, "") } });
-  assertSingleFailure(r, /README\.md has no shields test-count badge .* Restore it with tests-42-\./);
+  assertSingleFailure(r, /README\.md has no visible shields test-count badge .* Restore it with tests-42-\./);
+});
+
+test("a badge hidden in an HTML comment or a code block is a missing badge", () => {
+  const hidden = {
+    "comment": `<!-- ${BADGE_LINE} -->`,
+    "multi-line comment": `<!--\n${BADGE_LINE}\n-->`,
+    "backtick fence": `\`\`\`\n${BADGE_LINE}\n\`\`\``,
+    "tilde fence": `~~~md\n${BADGE_LINE}\n~~~`,
+  };
+  for (const [what, block] of Object.entries(hidden)) {
+    const r = check({ files: { "README.md": README.replace(BADGE_LINE, block) } });
+    assert.equal(r.status, 1, `${what}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, /README\.md has no visible shields test-count badge .*HTML comments and code blocks do not count\)\. Restore it with tests-42-\./);
+  }
+});
+
+test("a badge URL that is not a Markdown image link is a missing badge", () => {
+  for (const notABadge of [
+    `Badge: https://img.shields.io/badge/tests-${TESTS}-brightgreen`,
+    `[tests](https://img.shields.io/badge/tests-${TESTS}-brightgreen)`,
+    `[![tests](https://example.invalid/badge/tests-${TESTS}-brightgreen)](https://example.invalid)`,
+  ]) {
+    const r = check({ files: { "README.md": README.replace(BADGE_LINE, notABadge) } });
+    assertSingleFailure(r, /README\.md has no visible shields test-count badge/);
+  }
+});
+
+test("a second visible badge with a stale count fails even when the first is right", () => {
+  const stale = `<img src="https://img.shields.io/badge/tests-37-red">`;
+  const r = check({ files: { "README.md": README.replace(BADGE_LINE, `${BADGE_LINE}\n${stale}`) } });
+  assertSingleFailure(r, /README\.md says 37 tests \(badge line 4\); vitest ran 42\./);
+});
+
+test("a stale badge inside a comment or code block is not a claim", () => {
+  const old = BADGE_LINE.replace(`tests-${TESTS}-`, "tests-37-");
+  assertPasses(check({ files: { "README.md": `${README}\n<!-- ${old} -->\n\n\`\`\`md\n${old}\n\`\`\`\n` } }));
 });
 
 test("a missing summary count fails instead of passing silently", () => {
   const r = check({ files: { "README.md": README.replace(`${TESTS} tests, `, "") } });
-  assertSingleFailure(r, /README\.md has no "<N> tests" in its summary line\. Restore it as "42 tests"\./);
+  assertSingleFailure(r, /README\.md has no "<N> tests" in its summary line \(line 5\)\. Restore it as "42 tests"\./);
+});
+
+test("the right count in another paragraph does not stand in for the summary line", () => {
+  const moved = `${README.replace(`${TESTS} tests, `, "")}\nThe suite has ${TESTS} tests.\n`;
+  const r = check({ files: { "README.md": moved } });
+  assertSingleFailure(r, /README\.md has no "<N> tests" in its summary line \(line 5\)\. Restore it as "42 tests"\./);
+});
+
+test('"<N> tests" in other prose is not a count claim', () => {
+  const prose = `${README}\n## Hermes\n\nThe drift check is covered by 12 tests; see the 3 tests in \`tests/x.test.ts\`.\n`;
+  assertPasses(check({ files: { "README.md": prose } }));
+});
+
+test("a summary line hidden in an HTML comment is a missing summary line", () => {
+  const r = check({ files: { "README.md": README.replace(SUMMARY_LINE, `<!-- ${SUMMARY_LINE} -->`) } });
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /^release consistency: 2 problems$/m);
+  assert.match(r.stderr, /README\.md has no visible summary line \(the line starting "\*\*Multi-system:", or containing "Current to OpenClaw"\) to carry the test count\. Restore it, with "42 tests" in it\./);
+  assert.match(r.stderr, /README\.md has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line/);
+});
+
+test("the summary line is found by its Current-to statement when the lead-in is reworded", () => {
+  const reworded = README.replace("**Multi-system: A + B (read-only).**", "**Everything in one place.**");
+  assertPasses(check({ files: { "README.md": reworded } }));
+  const stale = check({ files: { "README.md": reworded.replace(`${TESTS} tests`, "37 tests") } });
+  assertSingleFailure(stale, /README\.md says 37 tests \(summary line 5\); vitest ran 42\./);
+});
+
+test("two counts on the summary line fail, even when one is right", () => {
+  const r = check({ files: { "README.md": README.replace(`${TESTS} tests, `, `${TESTS} tests, 37 tests, `) } });
+  assertSingleFailure(r, /README\.md states the test count 2 times in its summary line \(line 5: "42 tests", "37 tests"\)\. Keep exactly one, "42 tests"\./);
 });
 
 test("failed tests in the Vitest report fail the gate", () => {
   const r = check({ report: { numPassedTests: TESTS - 2, numFailedTests: 2, numFailedTestSuites: 1, success: false } });
   assertSingleFailure(r, /is not green: 2 failed tests, 1 failed suites, success false\. Fix the failing tests/);
+});
+
+test("failed suites fail the gate even when the report claims success", () => {
+  const r = check({ report: { numFailedTestSuites: 1, numFailedTests: 0, success: true } });
+  assertSingleFailure(r, /is not green: 0 failed tests, 1 failed suites, success true\. Fix the failing tests/);
+});
+
+test("a report missing a failure counter or the success flag fails the gate", () => {
+  for (const field of ["numFailedTests", "numFailedTestSuites", "success"]) {
+    const { [field]: _dropped, ...partial } = GREEN_REPORT;
+    const r = check({ reportJson: JSON.stringify(partial) });
+    assert.equal(r.status, 1, `without ${field}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, /is not green: /);
+  }
+});
+
+test("a report that is not a JSON object fails the gate", () => {
+  for (const [json, shown] of [["null", "null"], ["[]", "\\[\\]"], ["42", "42"], ['"ok"', '"ok"'], ["true", "true"]]) {
+    const r = check({ reportJson: json });
+    assert.equal(r.status, 1, `${json}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, new RegExp(`Vitest report .*vitest\\.json is ${shown}, not a JSON object — not a Vitest run\\. Re-run the suite with: npx vitest run`));
+    assert.doesNotMatch(r.stdout, /release consistency ok/);
+  }
+});
+
+test("the README count is not compared against a report that is not a green run", () => {
+  // The README is wrong too, but only the report is reported: its count is not
+  // trusted enough to say what the README should be.
+  const r = check({
+    files: { "README.md": README.replaceAll(String(TESTS), "37") },
+    report: { numFailedTestSuites: 1 },
+  });
+  assertSingleFailure(r, /is not green: 0 failed tests, 1 failed suites, success true\./);
 });
 
 test("a report with zero tests fails the gate", () => {
@@ -182,14 +336,73 @@ test("Hermes version drift in SKILL.md fails", () => {
   );
 });
 
+test("a version suffix in the docs is compared, not dropped", () => {
+  for (const suffix of ["+build.1", "rc1", "-rc.1", ".1", "_1", "~beta"]) {
+    const readme = check({ files: { "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${HERMES}${suffix}.`) } });
+    assert.equal(readme.status, 1, `README ${suffix}: expected exit 1\n${readme.stdout}${readme.stderr}`);
+    assertSingleFailure(readme, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(HERMES + suffix)}"; HERMES_AGENT_CURRENT in .* is "0\\.99\\.1"\\.`));
+
+    const skill = check({ files: { "skills/agent-optimizer/SKILL.md": SKILL.replace(`OpenClaw v${OPENCLAW}`, `OpenClaw v${OPENCLAW}${suffix}`) } });
+    assert.equal(skill.status, 1, `SKILL.md ${suffix}: expected exit 1\n${skill.stdout}${skill.stderr}`);
+    assertSingleFailure(skill, new RegExp(`SKILL\\.md line 3 says "OpenClaw v${escapeRegExp(OPENCLAW + suffix)}"; ADVISORY_TABLE_CURRENT in .* is "2030\\.1\\.2"\\.`));
+  }
+});
+
+test("a constant with a multi-part pre-release or build tag matches docs that say the same", () => {
+  for (const tagged of ["0.99.1-rc-hotfix", "0.99.1-rc.1+build.7", "0.99.1rc1"]) {
+    const r = check({
+      files: {
+        [HERMES_DIST]: `export const HERMES_AGENT_CURRENT = ${JSON.stringify(tagged)};\n`,
+        "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${tagged}.`),
+        "skills/agent-optimizer/SKILL.md": SKILL.replace(`Hermes Agent ${HERMES} `, `Hermes Agent ${tagged} `),
+      },
+    });
+    assert.equal(r.status, 0, `${tagged}: expected exit 0\n${r.stdout}${r.stderr}`);
+    assert.ok(r.stdout.includes(`Hermes Agent ${tagged}\n`), r.stdout);
+  }
+});
+
+test("a tagged constant does not match docs that give only its prefix", () => {
+  const r = check({ files: { [HERMES_DIST]: `export const HERMES_AGENT_CURRENT = "0.99.1-rc-hotfix";\n` } });
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /^release consistency: 2 problems$/m);
+  assert.match(r.stderr, /README\.md line 5 says "Hermes Agent 0\.99\.1"; HERMES_AGENT_CURRENT in .* is "0\.99\.1-rc-hotfix"\./);
+  assert.match(r.stderr, /SKILL\.md line 3 says "Hermes Agent 0\.99\.1"; HERMES_AGENT_CURRENT in .* is "0\.99\.1-rc-hotfix"\./);
+});
+
+test("the sentence's own punctuation after a version is not part of it", () => {
+  for (const after of [".", ",", ";", ":", ")", " (named profiles too).", "\n"]) {
+    const skill = `# Skill\n\nCurrent to OpenClaw v${OPENCLAW} and Hermes Agent ${HERMES}${after}`;
+    const r = check({ files: { "skills/agent-optimizer/SKILL.md": skill } });
+    assert.equal(r.status, 0, `${JSON.stringify(after)}: expected exit 0\n${r.stdout}${r.stderr}`);
+  }
+});
+
+test("a Current-to line hidden in an HTML comment or a code block is a missing line", () => {
+  const line = SKILL.split("\n")[2];
+  for (const block of [`<!-- ${line} -->`, `<!--\n${line}\n-->`, `\`\`\`\n${line}\n\`\`\``, `~~~text\n${line}\n~~~`]) {
+    const r = check({ files: { "skills/agent-optimizer/SKILL.md": SKILL.replace(line, block) } });
+    assert.equal(r.status, 1, `${JSON.stringify(block)}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(
+      r,
+      /skills\/agent-optimizer\/SKILL\.md has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line \(HTML comments and code blocks do not count\)\. Add: "Current to OpenClaw v2030\.1\.2 and Hermes Agent 0\.99\.1\."/,
+    );
+  }
+});
+
+test("a stale Current-to line inside a comment or code block is not a claim", () => {
+  const old = "Current to OpenClaw v2029.1.1 and Hermes Agent 0.98.0.";
+  assertPasses(check({ files: { "skills/agent-optimizer/SKILL.md": `${SKILL}\n<!-- was: ${old} -->\n\n\`\`\`\n${old}\n\`\`\`\n` } }));
+});
+
 test("a missing Current-to line fails, in either file", () => {
   const skill = check({ files: { "skills/agent-optimizer/SKILL.md": "# Skill\n\nNo coverage statement.\n" } });
   assertSingleFailure(
     skill,
-    /skills\/agent-optimizer\/SKILL\.md has no "Current to OpenClaw v<A> and Hermes Agent <B>" line\. Add: "Current to OpenClaw v2030\.1\.2 and Hermes Agent 0\.99\.1\."/,
+    /skills\/agent-optimizer\/SKILL\.md has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line .* Add: "Current to OpenClaw v2030\.1\.2 and Hermes Agent 0\.99\.1\."/,
   );
   const readme = check({ files: { "README.md": README.replace(/ Current to .*\./, "") } });
-  assertSingleFailure(readme, /README\.md has no "Current to OpenClaw v<A> and Hermes Agent <B>" line/);
+  assertSingleFailure(readme, /README\.md has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line/);
 });
 
 test("a plugin manifest version mismatch fails, for either manifest", () => {

@@ -47,6 +47,8 @@ jobs:
       - run: node --test scripts/ci/publish-workflows.contract.mjs
       # The release consistency gate itself, against fixture trees and this repo.
       - run: node --test scripts/ci/release-consistency.contract.mjs
+      # The tarball verifier used below, against fixture tarballs built with tar.
+      - run: node --test scripts/ci/verify-pack-manifest.contract.mjs
 
       # openclaw-plugin/ has no lockfile and the root lockfile lacks typebox, so
       # the plugin's devDependencies are installed into openclaw-plugin/ (same as
@@ -57,7 +59,8 @@ jobs:
       - run: npm run build:plugin
 
       # `npm pack` runs prepack (root tsc + plugin bundle) and writes the tarball
-      # to the runner temp dir; it is listed and checked, never published.
+      # to the runner temp dir; it is listed and checked (file list, one release
+      # version in its three manifests, its bin target present), never published.
       - name: Pack and verify tarball contents
         run: |
           set -euo pipefail
