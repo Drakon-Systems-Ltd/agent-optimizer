@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@drakon-systems/agent-optimizer?color=cc3534&label=npm)](https://www.npmjs.com/package/@drakon-systems/agent-optimizer)
 [![license](https://img.shields.io/badge/license-proprietary-cc3534)](LICENSE.md)
-[![tests](https://img.shields.io/badge/tests-896-brightgreen)](https://github.com/Drakon-Systems-Ltd/agent-optimizer)
+[![tests](https://img.shields.io/badge/tests-905-brightgreen)](https://github.com/Drakon-Systems-Ltd/agent-optimizer)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 
 **Stop burning money on misconfigured OpenClaw agents.**
@@ -11,7 +11,7 @@ Audit, optimize, and secure your OpenClaw deployment. One install, one command, 
 
 **Free to install. Free to audit. Pay only when you want auto-fix.**
 
-**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** Auditor modules grouped by platform (OpenClaw, Hermes Agent, Claude Code — see [What It Audits](#what-it-audits)), 896 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
+**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** Auditor modules grouped by platform (OpenClaw, Hermes Agent, Claude Code — see [What It Audits](#what-it-audits)), 905 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
 
 ## Install
 
@@ -390,11 +390,19 @@ npm run build                          # Compile TypeScript (tsc)
 npx vitest run                         # Run the test suite once (as CI does)
 npm test                               # Vitest in watch mode
 node --test scripts/docs-contract/*.contract.mjs   # Docs contracts (as CI does)
+npm run release-check                  # Build, test, then check release metadata
 ```
+
+`npm run release-check` must pass; CI enforces it (manifest versions, CHANGELOG
+section, the README test count and "Current to" versions — see
+`scripts/ci/release-consistency.mjs`). The test count is read from the badge
+and from the summary line near the top of this file, so update both.
 
 CI also installs `openclaw-plugin/`'s build dependencies (it has no lockfile),
 runs `npm run build:plugin`, then `npm pack` into a temp dir and checks the
-tarball with `scripts/ci/verify-pack-manifest.mjs`. Nothing is published.
+tarball with `scripts/ci/verify-pack-manifest.mjs` (file list, one release
+version in the three packed manifests, the `bin` target present). Nothing is
+published.
 
 ## License
 

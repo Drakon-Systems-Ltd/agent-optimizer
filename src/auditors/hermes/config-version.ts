@@ -15,6 +15,10 @@ import type { HermesConfig } from "./types.js";
 //   stay quiet on absence.
 export const HERMES_SUPPORT_FLOOR_VERSION = 12;
 export const HERMES_LATEST_CONFIG_VERSION = 56;
+// The Hermes Agent release this audit is current to. The "Current to ... Hermes
+// Agent <version>" line in README.md and skills/agent-optimizer/SKILL.md must
+// say the same (scripts/ci/release-consistency.mjs enforces it in CI).
+export const HERMES_AGENT_CURRENT = "0.23.6";
 
 /** Mirror of upstream _coerce_config_version: bool/non-int/negative -> 0 (legacy). */
 export function coerceHermesConfigVersion(value: unknown): number {
@@ -47,7 +51,7 @@ export function auditHermesConfigVersion(config: HermesConfig): AuditResult[] {
       category: "Hermes Config Version",
       check: "Config schema version",
       status: "info",
-      message: `_config_version: ${version} is behind the Hermes 0.23.6 schema (v${HERMES_LATEST_CONFIG_VERSION}) — Hermes auto-migrates it on next start; run \`hermes config migrate\` to do it now`,
+      message: `_config_version: ${version} is behind the Hermes ${HERMES_AGENT_CURRENT} schema (v${HERMES_LATEST_CONFIG_VERSION}) — Hermes auto-migrates it on next start; run \`hermes config migrate\` to do it now`,
     });
   } else {
     results.push({
