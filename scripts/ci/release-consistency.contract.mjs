@@ -398,7 +398,7 @@ test("Hermes version drift in SKILL.md fails", () => {
 });
 
 test("a version suffix in the docs is compared, not dropped", () => {
-  for (const suffix of ["+build.1", "rc1", "-rc.1", ".1", "_1", "~beta"]) {
+  for (const suffix of ["+build.1", "rc1", "-rc.1", ".1", "_1", "~beta", "--rc.1", "-.1", ".-rc1"]) {
     const readme = check({ files: { "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${HERMES}${suffix}.`) } });
     assert.equal(readme.status, 1, `README ${suffix}: expected exit 1\n${readme.stdout}${readme.stderr}`);
     assertSingleFailure(readme, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(HERMES + suffix)}"; HERMES_AGENT_CURRENT in .* is "0\\.99\\.1"\\.`));
@@ -410,7 +410,7 @@ test("a version suffix in the docs is compared, not dropped", () => {
 });
 
 test("a constant with a multi-part pre-release or build tag matches docs that say the same", () => {
-  for (const tagged of ["0.99.1-rc-hotfix", "0.99.1-rc.1+build.7", "0.99.1rc1"]) {
+  for (const tagged of ["0.99.1-rc-hotfix", "0.99.1-rc.1+build.7", "0.99.1rc1", "0.99.1-rc--1"]) {
     const r = check({
       files: {
         [HERMES_DIST]: `export const HERMES_AGENT_CURRENT = ${JSON.stringify(tagged)};\n`,
@@ -446,7 +446,7 @@ test("the sentence's own punctuation and markup after a version are not part of 
 });
 
 test("punctuation after a version does not hide a suffix or a wrong version", () => {
-  for (const [said, after] of [[`${HERMES}+build.1`, ")."], [`${HERMES}rc1`, ".**"], [`${HERMES}-rc.1`, "),"], ["0.99.2", ")."], ["0.99", ".**"]]) {
+  for (const [said, after] of [[`${HERMES}+build.1`, ")."], [`${HERMES}rc1`, ".**"], [`${HERMES}-rc.1`, "),"], [`${HERMES}--rc.1`, ")."], ["0.99.2", ")."], ["0.99", ".**"]]) {
     const r = check({ files: { "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${said}${after}`) } });
     assert.equal(r.status, 1, `${said}${after}: expected exit 1\n${r.stdout}${r.stderr}`);
     assertSingleFailure(r, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(said)}"; HERMES_AGENT_CURRENT in .* is "0\\.99\\.1"\\.`));

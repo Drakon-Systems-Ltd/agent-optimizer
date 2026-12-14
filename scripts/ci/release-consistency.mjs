@@ -302,13 +302,13 @@ const hermes = {
   value: await builtConstant("HERMES_AGENT_CURRENT", "dist/auditors/hermes/config-version.js"),
 };
 
-// A version is runs of letters and digits joined by single ".", "-", "+", "_"
-// or "~", matched greedily, so it ends exactly where that stops: the sentence
+// A version is runs of letters and digits joined by one or more of ".", "-",
+// "+", "_" or "~", matched greedily, so it ends exactly where that stops: the sentence
 // or markup after it ("0.23.6.", "0.23.6).", "0.23.6.**") is not part of it,
 // and a suffix ("0.23.6+build.1", "0.23.6rc1") always is. The whole version is
 // then compared to the constant, so those two are not "0.23.6", and
 // "0.23.6-rc-hotfix" is itself.
-const VERSION = "([0-9A-Za-z]+(?:[-+._~][0-9A-Za-z]+)*)";
+const VERSION = "([0-9A-Za-z]+(?:[-+._~]+[0-9A-Za-z]+)*)";
 const CURRENT_TO = new RegExp(`Current to OpenClaw v${VERSION} and Hermes Agent ${VERSION}`, "g");
 
 for (const rel of ["README.md", "skills/agent-optimizer/SKILL.md"]) {
