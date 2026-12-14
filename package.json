@@ -21,6 +21,7 @@
     "prepack": "npm run build && npm run build:plugin",
     "dev": "tsx src/cli.ts",
     "test": "vitest",
+    "release-check": "npm run build && vitest run --reporter=default --reporter=json --outputFile.json=node_modules/.cache/release-check/vitest.json && node scripts/ci/release-consistency.mjs --vitest-json node_modules/.cache/release-check/vitest.json",
     "lint": "eslint src/"
   },
   "keywords": [

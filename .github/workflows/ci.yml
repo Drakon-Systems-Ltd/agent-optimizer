@@ -1,8 +1,10 @@
 name: CI
 
 # Verification only: install from the lockfile, type-check/build, run the full
-# test suite once, run the standalone docs contracts, build the OpenClaw plugin
-# and check the packed tarball. No secrets, no publish, no write permissions.
+# test suite once, check release metadata against that run (manifest versions,
+# CHANGELOG section, README test count and "Current to" versions), run the
+# standalone contracts, build the OpenClaw plugin and check the packed tarball.
+# No secrets, no publish, no write permissions.
 # `npm test` is vitest WATCH mode, so the suite is invoked as `npx vitest run`.
 
 on:
@@ -29,13 +31,22 @@ jobs:
 
       - run: npm ci
       - run: npm run build
-      - run: npx vitest run
+      # The JSON report (written outside the checkout) feeds the release
+      # consistency gate below; the default reporter keeps the readable log.
+      - run: npx vitest run --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest.json"
+
+      # Release metadata must match reality: one version across the manifests,
+      # a CHANGELOG section for it, README test count == tests this run
+      # collected, "Current to" versions == the constants in the build above.
+      - run: node scripts/ci/release-consistency.mjs --vitest-json "$RUNNER_TEMP/vitest.json"
 
       # *.contract.mjs files are node:test suites outside Vitest's glob.
       - run: node --test scripts/docs-contract/buy-help-tiers.contract.mjs
       - run: node --test scripts/docs-contract/contributor-node-toolchain.contract.mjs
       # Publish-workflow logic against stub clawhub/npm executables; offline.
       - run: node --test scripts/ci/publish-workflows.contract.mjs
+      # The release consistency gate itself, against fixture trees and this repo.
+      - run: node --test scripts/ci/release-consistency.contract.mjs
 
       # openclaw-plugin/ has no lockfile and the root lockfile lacks typebox, so
       # the plugin's devDependencies are installed into openclaw-plugin/ (same as
