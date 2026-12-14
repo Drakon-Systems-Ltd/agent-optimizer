@@ -302,14 +302,15 @@ const hermes = {
   value: await builtConstant("HERMES_AGENT_CURRENT", "dist/auditors/hermes/config-version.js"),
 };
 
-// A version is runs of letters and digits joined by one or more of ".", "-",
-// "+", "_" or "~", matched greedily, so it ends exactly where that stops: the sentence
-// or markup after it ("0.23.6.", "0.23.6).", "0.23.6.**") is not part of it,
-// and a suffix ("0.23.6+build.1", "0.23.6rc1") always is. The whole version is
-// then compared to the constant, so those two are not "0.23.6", and
-// "0.23.6-rc-hotfix" is itself. A trailing "-" or "+" is never sentence
-// punctuation, so it stays in the version ("0.23.6-." is not "0.23.6").
-const VERSION = "([0-9A-Za-z]+(?:[-+._~]+[0-9A-Za-z]+)*[-+]*)";
+// A version is the WHOLE run of version characters (letters, digits, ".", "-",
+// "+", "_", "~") after the label, minus only trailing ".", "_" and "~", which
+// are sentence punctuation or Markdown ("0.23.6.", "0.23.6.**", "0.23.6.__").
+// Nothing inside the run is ever dropped, so a suffix ("0.23.6+build.1",
+// "0.23.6rc1", "0.23.6-.", "0.23.6-rc.1-.-") is always part of the version and
+// is compared whole: those are not "0.23.6", and "0.23.6-rc-hotfix" is itself.
+// Text glued on with characters outside that set ("0.23.6/x") is out of scope.
+const VERSION = "([0-9A-Za-z.+_~-]*[0-9A-Za-z+-])(?=[._~]*(?![0-9A-Za-z.+_~-]))";
+
 const CURRENT_TO = new RegExp(`Current to OpenClaw v${VERSION} and Hermes Agent ${VERSION}`, "g");
 
 for (const rel of ["README.md", "skills/agent-optimizer/SKILL.md"]) {

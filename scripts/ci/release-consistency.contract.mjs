@@ -436,6 +436,28 @@ test("a trailing hyphen in one document is not dropped from a tagged version", (
   assertSingleFailure(r, /README\.md line 5 says "Hermes Agent 0\.99\.1-rc--1-"; HERMES_AGENT_CURRENT in .* is "0\.99\.1-rc--1"\./);
 });
 
+test("a version is read to the end of its run, not to the last letter or digit", () => {
+  // A constant ending in "-" matches docs that say the same; one document that
+  // glues more version characters on (".-") is named whole, never truncated.
+  for (const tagged of ["0.99.1-rc--1-", "0.99.1-rc.1-"]) {
+    const files = {
+      [HERMES_DIST]: `export const HERMES_AGENT_CURRENT = ${JSON.stringify(tagged)};\n`,
+      "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${tagged}.`),
+      "skills/agent-optimizer/SKILL.md": SKILL.replace(`Hermes Agent ${HERMES} `, `Hermes Agent ${tagged} `),
+    };
+    const ok = check({ files });
+    assert.equal(ok.status, 0, `${tagged}: expected exit 0\n${ok.stdout}${ok.stderr}`);
+    const bad = check({ files: { ...files, "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${tagged}.-.`) } });
+    assert.equal(bad.status, 1, `${tagged}.-: expected exit 1\n${bad.stdout}${bad.stderr}`);
+    assertSingleFailure(bad, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(tagged + ".-")}"; HERMES_AGENT_CURRENT in .* is "${escapeRegExp(tagged)}"\\.`));
+  }
+  for (const said of [`${HERMES}.-`, `${HERMES}._1`, `${HERMES}~.x`]) {
+    const r = check({ files: { "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${said}.`) } });
+    assert.equal(r.status, 1, `${said}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(said)}"; HERMES_AGENT_CURRENT in .* is "0\\.99\\.1"\\.`));
+  }
+});
+
 test("a tagged constant does not match docs that give only its prefix", () => {
   const r = check({ files: { [HERMES_DIST]: `export const HERMES_AGENT_CURRENT = "0.99.1-rc-hotfix";\n` } });
   assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
