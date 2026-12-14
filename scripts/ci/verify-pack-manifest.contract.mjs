@@ -4,8 +4,10 @@
 // Each case runs the real script as a child process on a throwaway .tgz built
 // here with tar: this repo's three manifests plus stub files at every path the
 // script requires. One tarball is consistent; every other case changes exactly
-// one thing and expects the script to refuse it. Nothing is built, packed with
-// npm, installed or executed, so this needs no `npm run build`.
+// one thing and expects the script to refuse it. The bin target is read from
+// the fixture's own package.json (string or map form), never assumed to be
+// dist/cli.js. Nothing is built, packed with npm, installed or executed, so
+// this needs no `npm run build`.
 //
 // Named *.contract.mjs so Vitest's default glob (**/*.test.*) does not collect
 // this node:test file.
@@ -32,16 +34,20 @@ const pluginManifest = readRepoJson("openclaw-plugin/openclaw.plugin.json");
 const RELEASE = rootManifest.version;
 const OTHER = "9.9.9-fixture";
 const norm = (p) => p.replace(/^\.\//, "");
-const BIN = norm(rootManifest.bin["agent-optimizer"]);
+/** The file a manifest installs as `agent-optimizer`: `bin` itself when a string, else its entry in the map. */
+const binTarget = ({ bin }) => norm(typeof bin === "string" ? bin : bin["agent-optimizer"]);
+const BIN = binTarget(rootManifest);
+/** A path no fixture ships, whatever the bin target is called. */
+const NOT_SHIPPED = `${BIN}.not-shipped.js`;
 const json = (value) => JSON.stringify(value, null, 2);
 
-/** The consistent tarball's contents: path inside package/ -> file text. */
-const baseFiles = () => ({
-  "package.json": json(rootManifest),
+/** The consistent tarball's contents for a root manifest: path inside package/ -> file text. */
+const baseFiles = (manifest) => ({
+  "package.json": json(manifest),
   "README.md": "# Fixture\n",
   "LICENSE.md": "Fixture licence.\n",
   "CHANGELOG.md": "# Changelog\n",
-  [BIN]: "#!/usr/bin/env node\n",
+  [binTarget(manifest)]: "#!/usr/bin/env node\n",
   "openclaw-plugin/package.json": json(pluginPackage),
   "openclaw-plugin/openclaw.plugin.json": json(pluginManifest),
   [`openclaw-plugin/${norm(pluginPackage.main)}`]: "export default {};\n",
@@ -55,13 +61,14 @@ after(() => {
 
 /**
  * Build a .tgz from the consistent contents with `files` overriding them (null
- * leaves a file out) and run the script on it.
+ * leaves a file out) and run the script on it. `manifest` stands in for the
+ * checkout's package.json the contents are derived from.
  */
-function verify(files = {}) {
+function verify(files = {}, manifest = rootManifest) {
   const dir = mkdtempSync(join(tmpdir(), "verify-pack-manifest-"));
   fixtureDirs.push(dir);
   const members = [];
-  for (const [rel, text] of Object.entries({ ...baseFiles(), ...files })) {
+  for (const [rel, text] of Object.entries({ ...baseFiles(manifest), ...files })) {
     if (text === null) continue;
     const member = join("package", rel);
     mkdirSync(dirname(join(dir, member)), { recursive: true });
@@ -85,7 +92,22 @@ function assertRefused(r, pattern) {
 test("a tarball with every artifact, one version and its bin target passes", () => {
   const r = verify();
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, new RegExp(`^pack manifest ok: .* v${RELEASE.replaceAll(".", "\\.")} in all 3 manifests, bin agent-optimizer -> dist/cli\\.js\n$`));
+  assert.match(r.stdout, /^pack manifest ok: /);
+  assert.ok(r.stdout.endsWith(` v${RELEASE} in all 3 manifests, bin agent-optimizer -> ${BIN}\n`), r.stdout);
+});
+
+test("fixtures follow a checkout whose bin is a string or names another file", () => {
+  for (const bin of ["./dist/main.js", "dist/main.js", { "agent-optimizer": "./bin/run.mjs" }]) {
+    const moved = { ...rootManifest, bin };
+    const target = binTarget(moved);
+    const r = verify({}, moved);
+    assert.equal(r.status, 0, `${JSON.stringify(bin)}: ${r.stderr}`);
+    assert.ok(r.stdout.endsWith(`bin agent-optimizer -> ${target}\n`), r.stdout);
+    // The control still bites: without that file, and only that file, it is refused.
+    const without = verify({ [target]: null }, moved);
+    assertRefused(without, /tarball is missing shipped artifacts/);
+    assert.ok(without.stderr.includes(target), without.stderr);
+  }
 });
 
 test("a packed root package.json at another version is refused", () => {
@@ -116,10 +138,10 @@ test("a packed openclaw-plugin/openclaw.plugin.json at another version, or with 
 });
 
 test("a packed bin that points at a file the tarball does not ship is refused", () => {
-  // dist/cli.js is still there: the PACKED manifest's bin is what is checked.
-  const r = verify({ "package.json": json({ ...rootManifest, bin: { "agent-optimizer": "./dist/wrapper.js" } }) });
+  // The checkout's own target is still there: the PACKED manifest's bin is what is checked.
+  const r = verify({ "package.json": json({ ...rootManifest, bin: { "agent-optimizer": `./${NOT_SHIPPED}` } }) });
   assertRefused(r, /tarball is missing shipped artifacts/);
-  assert.match(r.stderr, /dist\/wrapper\.js/);
+  assert.ok(r.stderr.includes(NOT_SHIPPED), r.stderr);
 });
 
 test("a packed manifest with no agent-optimizer bin entry is refused", () => {
@@ -132,7 +154,7 @@ test("a packed manifest with no agent-optimizer bin entry is refused", () => {
 test("the string form of bin is followed too", () => {
   const present = verify({ "package.json": json({ ...rootManifest, bin: `./${BIN}` }) });
   assert.equal(present.status, 0, present.stderr);
-  const absent = verify({ "package.json": json({ ...rootManifest, bin: "dist/wrapper.js" }) });
+  const absent = verify({ "package.json": json({ ...rootManifest, bin: NOT_SHIPPED }) });
   assertRefused(absent, /tarball is missing shipped artifacts/);
 });
 

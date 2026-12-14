@@ -7,7 +7,8 @@
 // modules and a Vitest JSON report. One fixture is consistent; every other
 // case breaks exactly one thing and expects exit 1 with the message that says
 // what to change — or hides, moves or decorates one thing, to pin that only
-// visible Markdown, the summary line and whole version tokens count. The last
+// visible Markdown (not comments, not code), the summary line and whole
+// version tokens count, each with its passing counterpart. The last
 // case runs the script against THIS repo with a synthetic report, pinning the
 // real files' format (needs `npm run build` first, like the gate itself; CI
 // builds before this runs).
@@ -98,6 +99,16 @@ function check({ files = {}, report = {}, reportJson } = {}) {
 }
 
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const crlf = (text) => text.replaceAll("\n", "\r\n");
+/** The consistent tree's text files as a Windows checkout has them. */
+const crlfFiles = (files = {}) =>
+  Object.fromEntries(Object.entries({ ...baseFiles(), ...files }).map(([rel, text]) => [rel, text && crlf(text)]));
+/** A fenced example nested in a list item, as release instructions quote one. */
+const listExample = (line) => `1. Example release note:\n\n    \`\`\`markdown\n    ${line}\n    \`\`\`\n`;
+const NO_HEADING = /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .*HTML comments and code do not count/;
+const NO_BADGE = /README\.md has no visible shields test-count badge .*HTML comments and code do not count\)\. Restore it with tests-42-\./;
+const NO_CURRENT_TO = (rel) =>
+  new RegExp(`${escapeRegExp(rel)} has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line \\(HTML comments and code do not count\\)\\.`);
 
 function run(argv) {
   const r = spawnSync(process.execPath, [SCRIPT, ...argv], { encoding: "utf8" });
@@ -149,11 +160,13 @@ test("a CHANGELOG heading inside an HTML comment or a fenced code block does not
     "tilde fence": `~~~\n## [${VERSION}]\n~~~`,
     "longer fence holding a shorter one": `\`\`\`\`\n\`\`\`\n## [${VERSION}]\n\`\`\`\n\`\`\`\``,
     "comment that is never closed": `<!-- draft\n## [${VERSION}]`,
+    "fence indented under a list item": `- Template:\n\n    \`\`\`\n## [${VERSION}]\n    \`\`\``,
+    "fence indented with a tab": `\t~~~\n## [${VERSION}]\n\t~~~`,
   };
   for (const [what, block] of Object.entries(hidden)) {
     const r = check({ files: { "CHANGELOG.md": `# Changelog\n\n## [Unreleased]\n\n${block}\n\n## [1.2.2] - 2030-01-01\n` } });
     assert.equal(r.status, 1, `${what}: expected exit 1\n${r.stdout}${r.stderr}`);
-    assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .*HTML comments and code blocks do not count/);
+    assertSingleFailure(r, NO_HEADING);
   }
 });
 
@@ -163,10 +176,44 @@ test("a visible CHANGELOG heading after a closed comment or code block counts", 
     "comment marker inside a code block": "```html\n<!-- not a comment: this is code\n```",
     "fence marker inside a comment": "<!--\n```\n-->",
     "inline code that looks like a fence": "```not a fence``` and more text",
+    "closed fence indented under a list item": "- Template:\n\n    ```\n    ## [0.0.0]\n    ```",
+    "comment marker inside inline code": "Wrap drafts in `<!--` and `-->` markers.",
+    "comment marker inside double-backtick code": "The opener is ``<!--`` (never closed here).",
+    "one stray backtick before a real comment": "A ` on its own. <!-- note -->",
   };
   for (const [what, block] of Object.entries(before)) {
     const r = check({ files: { "CHANGELOG.md": `# Changelog\n\n${block}\n\n## [${VERSION}]\n` } });
     assert.equal(r.status, 0, `${what}: expected exit 0\n${r.stdout}${r.stderr}`);
+  }
+});
+
+test("a real comment opener still hides what follows, whatever inline code is near it", () => {
+  for (const opener of ["<!-- draft", "`code` <!-- draft", "<!-- `draft"]) {
+    const r = check({ files: { "CHANGELOG.md": `# Changelog\n\n${opener}\n\n## [${VERSION}]\n` } });
+    assert.equal(r.status, 1, `${opener}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, NO_HEADING);
+  }
+});
+
+test("a consistent release with CRLF line endings passes", () => {
+  assertPasses(check({ files: crlfFiles() }));
+  // Code blocks are still code: a stale badge and a stale statement inside them are not claims.
+  const old = BADGE_LINE.replace(`tests-${TESTS}-`, "tests-37-");
+  assertPasses(
+    check({
+      files: crlfFiles({
+        "README.md": `${README}\n\`\`\`md\n${old}\n\`\`\`\n`,
+        "skills/agent-optimizer/SKILL.md": `${SKILL}\n${listExample("Current to OpenClaw v2029.1.1 and Hermes Agent 0.98.0.")}`,
+      }),
+    }),
+  );
+});
+
+test("CRLF line endings do not make a fenced or commented-out CHANGELOG heading visible", () => {
+  for (const block of [`\`\`\`markdown\n## [${VERSION}]\n\`\`\``, `~~~\n## [${VERSION}]\n~~~`, `<!--\n## [${VERSION}]\n-->`]) {
+    const r = check({ files: crlfFiles({ "CHANGELOG.md": `# Changelog\n\n## [Unreleased]\n\n${block}\n\n## [1.2.2] - 2030-01-01\n` }) });
+    assert.equal(r.status, 1, `${JSON.stringify(block)}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, NO_HEADING);
   }
 });
 
@@ -179,7 +226,7 @@ test("CHANGELOG without a section for this version fails", () => {
 
 test("CHANGELOG with only [Unreleased] fails", () => {
   const r = check({ files: { "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n- Something.\n" } });
-  assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .*\(\[Unreleased\], HTML comments and code blocks do not count\)/);
+  assertSingleFailure(r, /CHANGELOG\.md has no visible "## \[1\.2\.3\]" section heading .*\(\[Unreleased\], HTML comments and code do not count\)/);
 });
 
 test("a wrong badge count fails and names the badge line", () => {
@@ -203,11 +250,14 @@ test("a badge hidden in an HTML comment or a code block is a missing badge", () 
     "multi-line comment": `<!--\n${BADGE_LINE}\n-->`,
     "backtick fence": `\`\`\`\n${BADGE_LINE}\n\`\`\``,
     "tilde fence": `~~~md\n${BADGE_LINE}\n~~~`,
+    "inline code": `\`${BADGE_LINE}\``,
+    "double-backtick inline code": `Badge source: \`\` ${BADGE_LINE} \`\`.`,
+    "fence indented under a list item": listExample(BADGE_LINE),
   };
   for (const [what, block] of Object.entries(hidden)) {
     const r = check({ files: { "README.md": README.replace(BADGE_LINE, block) } });
     assert.equal(r.status, 1, `${what}: expected exit 1\n${r.stdout}${r.stderr}`);
-    assertSingleFailure(r, /README\.md has no visible shields test-count badge .*HTML comments and code blocks do not count\)\. Restore it with tests-42-\./);
+    assertSingleFailure(r, NO_BADGE);
   }
 });
 
@@ -228,9 +278,20 @@ test("a second visible badge with a stale count fails even when the first is rig
   assertSingleFailure(r, /README\.md says 37 tests \(badge line 4\); vitest ran 42\./);
 });
 
-test("a stale badge inside a comment or code block is not a claim", () => {
+test("a stale badge inside a comment or code is not a claim", () => {
   const old = BADGE_LINE.replace(`tests-${TESTS}-`, "tests-37-");
   assertPasses(check({ files: { "README.md": `${README}\n<!-- ${old} -->\n\n\`\`\`md\n${old}\n\`\`\`\n` } }));
+  assertPasses(check({ files: { "README.md": `${README}\nIt used to read \`${old}\`.\n\n${listExample(old)}` } }));
+});
+
+test("a comment opener shown as inline code above the summary hides nothing", () => {
+  const quoted = README.replace(BADGE_LINE, `${BADGE_LINE}\n\nRelease notes may be drafted inside \`<!--\` markers.`);
+  assertPasses(check({ files: { "README.md": quoted } }));
+  // The same opener outside code is a comment that never closes: nothing after it is visible.
+  const r = check({ files: { "README.md": quoted.replace("`<!--`", "<!--") } });
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /README\.md has no visible summary line/);
+  assert.match(r.stderr, NO_CURRENT_TO("README.md"));
 });
 
 test("a missing summary count fails instead of passing silently", () => {
@@ -370,29 +431,61 @@ test("a tagged constant does not match docs that give only its prefix", () => {
   assert.match(r.stderr, /SKILL\.md line 3 says "Hermes Agent 0\.99\.1"; HERMES_AGENT_CURRENT in .* is "0\.99\.1-rc-hotfix"\./);
 });
 
-test("the sentence's own punctuation after a version is not part of it", () => {
-  for (const after of [".", ",", ";", ":", ")", " (named profiles too).", "\n"]) {
+test("the sentence's own punctuation and markup after a version are not part of it", () => {
+  for (const after of [".", ",", ";", ":", ")", ").", "),", ".**", "**.", ".__", ".*", '."', ".</b>", "!", "?", "]", "\u2014see below", " (named profiles too).", "\n", ""]) {
     const skill = `# Skill\n\nCurrent to OpenClaw v${OPENCLAW} and Hermes Agent ${HERMES}${after}`;
     const r = check({ files: { "skills/agent-optimizer/SKILL.md": skill } });
     assert.equal(r.status, 0, `${JSON.stringify(after)}: expected exit 0\n${r.stdout}${r.stderr}`);
   }
+  // The README sentence in parentheses, and in bold.
+  const sentence = `Current to OpenClaw v${OPENCLAW} and Hermes Agent ${HERMES}`;
+  for (const wrapped of [`(${sentence}).`, `**${sentence}.**`, `_(${sentence})_`]) {
+    const r = check({ files: { "README.md": README.replace(`${sentence}.`, wrapped) } });
+    assert.equal(r.status, 0, `${wrapped}: expected exit 0\n${r.stdout}${r.stderr}`);
+  }
+});
+
+test("punctuation after a version does not hide a suffix or a wrong version", () => {
+  for (const [said, after] of [[`${HERMES}+build.1`, ")."], [`${HERMES}rc1`, ".**"], [`${HERMES}-rc.1`, "),"], ["0.99.2", ")."], ["0.99", ".**"]]) {
+    const r = check({ files: { "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${said}${after}`) } });
+    assert.equal(r.status, 1, `${said}${after}: expected exit 1\n${r.stdout}${r.stderr}`);
+    assertSingleFailure(r, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(said)}"; HERMES_AGENT_CURRENT in .* is "0\\.99\\.1"\\.`));
+  }
+});
+
+test("a tagged OpenClaw constant matches docs that say the same, and not its prefix", () => {
+  const tagged = `${OPENCLAW}-beta.1`;
+  const dist = { [OPENCLAW_DIST]: `export const ADVISORY_TABLE_CURRENT = ${JSON.stringify(tagged)};\n` };
+  const said = (text) => text.replace(`OpenClaw v${OPENCLAW} `, `OpenClaw v${tagged} `);
+  assertPasses(check({ files: { ...dist, "README.md": said(README), "skills/agent-optimizer/SKILL.md": said(SKILL) } }));
+  const r = check({ files: { ...dist, "README.md": said(README) } });
+  assertSingleFailure(r, /SKILL\.md line 3 says "OpenClaw v2030\.1\.2"; ADVISORY_TABLE_CURRENT in .* is "2030\.1\.2-beta\.1"\./);
 });
 
 test("a Current-to line hidden in an HTML comment or a code block is a missing line", () => {
   const line = SKILL.split("\n")[2];
-  for (const block of [`<!-- ${line} -->`, `<!--\n${line}\n-->`, `\`\`\`\n${line}\n\`\`\``, `~~~text\n${line}\n~~~`]) {
+  const hidden = [
+    `<!-- ${line} -->`,
+    `<!--\n${line}\n-->`,
+    `\`\`\`\n${line}\n\`\`\``,
+    `~~~text\n${line}\n~~~`,
+    listExample(line),
+    `Write it as \`${line}\`.`,
+  ];
+  for (const block of hidden) {
     const r = check({ files: { "skills/agent-optimizer/SKILL.md": SKILL.replace(line, block) } });
     assert.equal(r.status, 1, `${JSON.stringify(block)}: expected exit 1\n${r.stdout}${r.stderr}`);
     assertSingleFailure(
       r,
-      /skills\/agent-optimizer\/SKILL\.md has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line \(HTML comments and code blocks do not count\)\. Add: "Current to OpenClaw v2030\.1\.2 and Hermes Agent 0\.99\.1\."/,
+      /skills\/agent-optimizer\/SKILL\.md has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line \(HTML comments and code do not count\)\. Add: "Current to OpenClaw v2030\.1\.2 and Hermes Agent 0\.99\.1\."/,
     );
   }
 });
 
-test("a stale Current-to line inside a comment or code block is not a claim", () => {
+test("a stale Current-to line inside a comment or code is not a claim", () => {
   const old = "Current to OpenClaw v2029.1.1 and Hermes Agent 0.98.0.";
   assertPasses(check({ files: { "skills/agent-optimizer/SKILL.md": `${SKILL}\n<!-- was: ${old} -->\n\n\`\`\`\n${old}\n\`\`\`\n` } }));
+  assertPasses(check({ files: { "skills/agent-optimizer/SKILL.md": `${SKILL}\n${listExample(old)}\nIt used to read \`${old}\`.\n` } }));
 });
 
 test("a missing Current-to line fails, in either file", () => {

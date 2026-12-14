@@ -18,9 +18,10 @@
 //      HERMES_AGENT_CURRENT, compared as whole version tokens. CHANGELOG's
 //      historical lines are not checked.
 //
-// Only VISIBLE Markdown counts in 2-4: HTML comments and fenced code blocks
-// are dropped before anything is matched, so a commented-out heading, badge or
-// statement is a missing one.
+// Only VISIBLE Markdown counts in 2-4: HTML comments, fenced code blocks
+// (indented ones too, as under a list item) and inline code spans are dropped
+// before anything is matched, so a commented-out or quoted-as-code heading,
+// badge or statement is a missing one, and a stale one is not a claim.
 //
 // Test count = numTotalTests: every test Vitest collected, skipped and todo
 // included. That is the total Vitest's own summary prints and what the README
@@ -56,10 +57,10 @@ const reportPath = resolve(args["vitest-json"]);
 const failures = [];
 const fail = (message) => failures.push(message);
 
-/** File text, or null (and a recorded failure) when it cannot be read. */
+/** File text with LF line endings, or null (and a recorded failure) when it cannot be read. */
 function read(rel) {
   try {
-    return readFileSync(join(root, rel), "utf8");
+    return readFileSync(join(root, rel), "utf8").replace(/\r\n?/g, "\n");
   } catch {
     fail(`${rel} is missing or unreadable under ${root}. Restore it.`);
     return null;
@@ -81,50 +82,59 @@ function readJson(rel) {
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 
 /**
- * The Markdown a reader sees: `text` with HTML comments and fenced code blocks
- * (``` or ~~~) removed. Every input line yields one output line, so line
- * numbers still refer to the file. A fence or comment that is never closed
- * hides the rest of the file, as it does when rendered.
+ * The Markdown a reader sees as prose: `text` (LF line endings) with fenced
+ * code blocks (``` or ~~~, at any indentation), HTML comments and inline code
+ * spans blanked out. Every input line yields one output line, so line numbers
+ * still refer to the file. A fence or comment that is never closed hides the
+ * rest of the file, as it does when rendered.
  */
 function visibleMarkdown(text) {
   const out = [];
-  let fence = null; // { char, length } while inside a fenced code block
+  let fence = null; // the opening run of ` or ~ while inside a fenced code block
   let inComment = false;
   for (const line of text.split("\n")) {
+    const run = inComment ? null : line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (fence) {
-      const close = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+      // Closed by a run of the same character, at least as long, alone on its line.
+      if (run && run[1].startsWith(fence) && !run[2].trim()) fence = null;
       out.push("");
       continue;
     }
-    if (!inComment) {
-      // A backtick fence's info string cannot contain a backtick (that is inline code).
-      const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-        fence = { char: open[1][0], length: open[1].length };
-        out.push("");
-        continue;
-      }
+    // A backtick fence's info string cannot contain a backtick (that is inline code).
+    if (run && !(run[1][0] === "`" && run[2].includes("`"))) {
+      fence = run[1];
+      out.push("");
+      continue;
     }
+    // Left to right, whichever starts first wins: a comment (which may run on
+    // past this line), or a code span (a backtick run up to the next run of the
+    // same length on this line). Each leaves a space, so the text either side
+    // cannot fuse into a match.
     let kept = "";
     let rest = line;
-    for (;;) {
+    while (rest) {
       if (inComment) {
         const end = rest.indexOf("-->");
         if (end === -1) break;
         rest = rest.slice(end + 3);
         inComment = false;
-      } else {
-        const start = rest.indexOf("<!--");
-        if (start === -1) {
-          kept += rest;
-          break;
-        }
-        // A space, so the text either side of a comment cannot fuse into a match.
-        kept += `${rest.slice(0, start)} `;
-        rest = rest.slice(start + 4);
-        inComment = true;
+        continue;
       }
+      const next = rest.match(/<!--|(`+)/);
+      if (!next) {
+        kept += rest;
+        break;
+      }
+      kept += rest.slice(0, next.index);
+      rest = rest.slice(next.index + next[0].length);
+      if (!next[1]) {
+        inComment = true;
+        kept += " ";
+        continue;
+      }
+      const close = rest.match(new RegExp(`(?<!\`)${next[1]}(?!\`)`));
+      if (close) rest = rest.slice(close.index + next[1].length);
+      kept += close ? " " : next[1]; // backticks nothing closes are literal text
     }
     out.push(kept);
   }
@@ -158,11 +168,11 @@ for (const rel of ["openclaw-plugin/package.json", "openclaw-plugin/openclaw.plu
 const changelog = readVisible("CHANGELOG.md");
 if (changelog !== null && version) {
   // The date may follow a hyphen, an en dash or an em dash.
-  const heading = new RegExp(`^## \\[${escapeRegExp(version)}\\](?: [-\u2013\u2014] \\d{4}-\\d{2}-\\d{2})?[ \\t]*\\r?$`, "m");
+  const heading = new RegExp(`^## \\[${escapeRegExp(version)}\\](?: [-\u2013\u2014] \\d{4}-\\d{2}-\\d{2})?[ \\t]*$`, "m");
   if (!heading.test(changelog)) {
     fail(
       `CHANGELOG.md has no visible "## [${version}]" section heading for the package.json version ` +
-        `([Unreleased], HTML comments and code blocks do not count). ` +
+        `([Unreleased], HTML comments and code do not count). ` +
         `Add a "## [${version}]" heading (optionally "## [${version}] - YYYY-MM-DD") above the previous release.`,
     );
   }
@@ -218,11 +228,13 @@ if (readme !== null) {
 
   // Badge: a visible Markdown image link to the shields badge. Every visible
   // shields test-count URL must carry the real count, whatever markup it is in.
+  // Only img.shields.io is scanned: a count on another badge host or a mirror
+  // is not read, which is accepted — the required badge above is the claim.
   const BADGE = /\[!\[[^\]\n]*\]\(https:\/\/img\.shields\.io\/badge\/tests-\d+-[^)\s]*\)\]\([^)\s]*\)/;
   if (!BADGE.test(readme)) {
     fail(
       `README.md has no visible shields test-count badge ("[![tests](https://img.shields.io/badge/tests-<N>-...)](...)"; ` +
-        `HTML comments and code blocks do not count). Restore it with tests-${real}-.`,
+        `HTML comments and code do not count). Restore it with tests-${real}-.`,
     );
   }
   for (const hit of readme.matchAll(/img\.shields\.io\/badge\/tests-(\d+)-/g)) {
@@ -290,12 +302,14 @@ const hermes = {
   value: await builtConstant("HERMES_AGENT_CURRENT", "dist/auditors/hermes/config-version.js"),
 };
 
-// Each version is taken as the WHOLE whitespace-delimited token after its
-// label, minus one trailing sentence character (the README's ends "0.23.6."),
-// and compared to the constant as a complete string: "0.23.6+build.1" and
-// "0.23.6rc1" are not "0.23.6", and "0.23.6-rc-hotfix" is itself.
-const CURRENT_TO = /Current to OpenClaw v(\S+) and Hermes Agent (\S+)/g;
-const versionToken = (raw) => raw.replace(/[.,;:)]$/, "");
+// A version is runs of letters and digits joined by single ".", "-", "+", "_"
+// or "~", matched greedily, so it ends exactly where that stops: the sentence
+// or markup after it ("0.23.6.", "0.23.6).", "0.23.6.**") is not part of it,
+// and a suffix ("0.23.6+build.1", "0.23.6rc1") always is. The whole version is
+// then compared to the constant, so those two are not "0.23.6", and
+// "0.23.6-rc-hotfix" is itself.
+const VERSION = "([0-9A-Za-z]+(?:[-+._~][0-9A-Za-z]+)*)";
+const CURRENT_TO = new RegExp(`Current to OpenClaw v${VERSION} and Hermes Agent ${VERSION}`, "g");
 
 for (const rel of ["README.md", "skills/agent-optimizer/SKILL.md"]) {
   const text = rel === "README.md" ? readme : readVisible(rel);
@@ -303,13 +317,12 @@ for (const rel of ["README.md", "skills/agent-optimizer/SKILL.md"]) {
   const hits = [...text.matchAll(CURRENT_TO)];
   if (hits.length === 0) {
     fail(
-      `${rel} has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line (HTML comments and code blocks do not count). ` +
+      `${rel} has no visible "Current to OpenClaw v<A> and Hermes Agent <B>" line (HTML comments and code do not count). ` +
         `Add: "Current to OpenClaw v${openclaw.value ?? "<A>"} and Hermes Agent ${hermes.value ?? "<B>"}."`,
     );
   }
   for (const hit of hits) {
-    for (const [raw, constant] of [[hit[1], openclaw], [hit[2], hermes]]) {
-      const said = versionToken(raw);
+    for (const [said, constant] of [[hit[1], openclaw], [hit[2], hermes]]) {
       if (constant.value !== null && said !== constant.value) {
         fail(
           `${rel} line ${lineOf(text, hit.index)} says "${constant.label}${said}"; ${constant.name} in ${constant.src} is "${constant.value}". ` +

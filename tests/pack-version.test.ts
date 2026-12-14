@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 import { tmpdir } from "os";
 
 // Release-version regression (rolling issue #37): the version in the repo's
@@ -25,7 +25,9 @@ import { tmpdir } from "os";
 //   - the real archive is `npm run build` (tsc) + `npm pack` of this repo;
 //   - the mismatch fixtures are that archive's own contents, copied to a temp
 //     directory, changed in one place and packed again, so each probe is shown
-//     to follow the archive it is given.
+//     to follow the archive it is given. A fixture's command file is looked up
+//     in the fixture's own package.json too, so the controls keep meaning what
+//     they say if this repo's bin moves to another file or becomes a string.
 //
 // Offline and local: npm runs with offline=true and a throwaway cache, nothing
 // is published or installed, and every archive lives under one temp directory.
@@ -44,7 +46,6 @@ const RELEASE: string = JSON.parse(readFileSync(join(REPO, "package.json"), "utf
 const ROOT_MANIFEST = "package.json";
 const PLUGIN_PACKAGE = "openclaw-plugin/package.json";
 const PLUGIN_MANIFEST = "openclaw-plugin/openclaw.plugin.json";
-const CLI = "dist/cli.js";
 const BIN_NAME = "agent-optimizer";
 /** What the file the packed manifest installs as `agent-optimizer` prints for --version. */
 const BIN_VERSION = `bin ${BIN_NAME} --version`;
@@ -112,11 +113,16 @@ function binTarget(manifest: { bin?: unknown }): string {
   return target;
 }
 
+/** The command file of the package unpacked in `pkgDir`, per its own package.json (today dist/cli.js). */
+function binOf(pkgDir: string): string {
+  return binTarget(JSON.parse(readFileSync(join(pkgDir, ROOT_MANIFEST), "utf-8"))).replace(/^\.\//, "");
+}
+
 /** The versions an archive carries: its three manifests and what its installed command prints. */
 function versionsIn(tgz: string, into: string): Versions {
   const pkgDir = unpack(tgz, into);
   const manifest = (rel: string): string => JSON.parse(readFileSync(join(pkgDir, rel), "utf-8")).version;
-  const bin = binTarget(JSON.parse(readFileSync(join(pkgDir, ROOT_MANIFEST), "utf-8")));
+  const bin = binOf(pkgDir);
 
   // The archive ships no node_modules. Point the unpacked package at the repo's
   // installed runtime dependencies so its CLI can start; nothing is installed.
@@ -153,16 +159,25 @@ function setVersion(pkgDir: string, rel: string, version: string): void {
   setFields(pkgDir, rel, { version });
 }
 
-/** A file under dist/ (so it is packed) that prints a version of its own. */
-const WRAPPER = "dist/stale-wrapper.js";
-function writeWrapper(pkgDir: string): void {
-  writeFileSync(join(pkgDir, WRAPPER), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(OTHER)});\n`);
+const OTHER = "9.9.9-fixture";
+/** A command file that prints a version of its own. */
+const STALE_COMMAND = `#!/usr/bin/env node\nconsole.log(${JSON.stringify(OTHER)});\n`;
+
+/** Replace the package's command file, wherever its manifest says that is. */
+function staleCommand(pkgDir: string): void {
+  writeFileSync(join(pkgDir, binOf(pkgDir)), STALE_COMMAND);
 }
 
-/** dist/cli.js as a fixture's archive shipped it. */
-const packedCli = (name: string): string => readFileSync(join(TMP, name, "unpacked", "package", CLI), "utf-8");
+/** Add a stale command next to the package's own (so it is packed too); returns its path. */
+function writeWrapper(pkgDir: string): string {
+  const wrapper = `${binOf(pkgDir)}.stale-wrapper.js`;
+  writeFileSync(join(pkgDir, wrapper), STALE_COMMAND);
+  return wrapper;
+}
 
-const OTHER = "9.9.9-fixture";
+/** The real archive's command file, as the package unpacked in `pkgDir` ships it. */
+const realCommandIn = (pkgDir: string): string => readFileSync(join(pkgDir, binOf(PRISTINE)), "utf-8");
+const unpacked = (name: string): string => join(TMP, name, "unpacked", "package");
 
 beforeAll(() => {
   TMP = mkdtempSync(join(tmpdir(), "pack-version-"));
@@ -205,37 +220,52 @@ describe("packed release version — mismatch fixtures built from the real archi
     expect(got).toEqual({ ...allAt(RELEASE), [PLUGIN_MANIFEST]: OTHER });
   }, 120_000);
 
-  it("a packed dist/cli.js that prints its own version shows as --version alone, with every manifest correct", () => {
-    const got = fixtureVersions("stale-cli", (dir) =>
-      writeFileSync(join(dir, CLI), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(OTHER)});\n`),
-    );
+  it("a packed command file that prints its own version shows as --version alone, with every manifest correct", () => {
+    const got = fixtureVersions("stale-cli", staleCommand);
     expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
   }, 120_000);
 
-  it("a packed bin entry moved to a file that prints its own version shows as --version, with dist/cli.js untouched", () => {
+  it("a packed bin entry moved to a file that prints its own version shows as --version, with the original file untouched", () => {
     const got = fixtureVersions("moved-bin", (dir) => {
-      writeWrapper(dir);
-      setFields(dir, ROOT_MANIFEST, { bin: { [BIN_NAME]: `./${WRAPPER}` } });
+      setFields(dir, ROOT_MANIFEST, { bin: { [BIN_NAME]: `./${writeWrapper(dir)}` } });
     });
     expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
     // The original entry point is still shipped, byte for byte: only the
     // manifest's bin entry says it is no longer the command users get.
-    expect(packedCli("moved-bin")).toBe(readFileSync(join(PRISTINE, CLI), "utf-8"));
+    expect(realCommandIn(unpacked("moved-bin"))).toBe(realCommandIn(PRISTINE));
   }, 120_000);
 
   it("the string form of bin is followed to its file as well", () => {
     const got = fixtureVersions("string-bin", (dir) => {
-      writeWrapper(dir);
-      setFields(dir, ROOT_MANIFEST, { bin: WRAPPER });
+      setFields(dir, ROOT_MANIFEST, { bin: writeWrapper(dir) });
     });
     expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
-    expect(packedCli("string-bin")).toBe(readFileSync(join(PRISTINE, CLI), "utf-8"));
+    expect(realCommandIn(unpacked("string-bin"))).toBe(realCommandIn(PRISTINE));
   }, 120_000);
 
-  it("a packed manifest with no agent-optimizer bin entry is an error, not a fallback to dist/cli.js", () => {
+  it("the stale-command control follows a package whose bin is a string naming another file", () => {
+    // What a legitimate move of this repo's bin looks like: a new entry file
+    // that runs the CLI, named by a string-form bin.
+    const moveBin = (dir: string): void => {
+      const entry = `${binOf(dir)}.entry.js`;
+      writeFileSync(join(dir, entry), `#!/usr/bin/env node\nimport ${JSON.stringify(`./${basename(binOf(dir))}`)};\n`);
+      setFields(dir, ROOT_MANIFEST, { bin: `./${entry}` });
+    };
+    expect(fixtureVersions("moved-package", moveBin)).toEqual(allAt(RELEASE));
+
+    const got = fixtureVersions("moved-package-stale", (dir) => {
+      moveBin(dir);
+      staleCommand(dir);
+    });
+    expect(got).toEqual({ ...allAt(RELEASE), [BIN_VERSION]: OTHER });
+    // The control replaced the new entry file, not the file bin used to name.
+    expect(realCommandIn(unpacked("moved-package-stale"))).toBe(realCommandIn(PRISTINE));
+  }, 120_000);
+
+  it("a packed manifest with no agent-optimizer bin entry is an error, not a fallback to the usual file", () => {
     const noEntry = /packed package\.json has no bin entry for "agent-optimizer"/;
     expect(() =>
-      fixtureVersions("renamed-bin", (dir) => setFields(dir, ROOT_MANIFEST, { bin: { "something-else": CLI } })),
+      fixtureVersions("renamed-bin", (dir) => setFields(dir, ROOT_MANIFEST, { bin: { "something-else": binOf(dir) } })),
     ).toThrow(noEntry);
     expect(() => fixtureVersions("no-bin", (dir) => setFields(dir, ROOT_MANIFEST, { bin: undefined }))).toThrow(noEntry);
   }, 120_000);
