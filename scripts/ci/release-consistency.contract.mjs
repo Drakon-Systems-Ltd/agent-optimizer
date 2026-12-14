@@ -398,7 +398,7 @@ test("Hermes version drift in SKILL.md fails", () => {
 });
 
 test("a version suffix in the docs is compared, not dropped", () => {
-  for (const suffix of ["+build.1", "rc1", "-rc.1", ".1", "_1", "~beta", "--rc.1", "-.1", ".-rc1"]) {
+  for (const suffix of ["+build.1", "rc1", "-rc.1", ".1", "_1", "~beta", "--rc.1", "-.1", ".-rc1", "-", "--", "+"]) {
     const readme = check({ files: { "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${HERMES}${suffix}.`) } });
     assert.equal(readme.status, 1, `README ${suffix}: expected exit 1\n${readme.stdout}${readme.stderr}`);
     assertSingleFailure(readme, new RegExp(`README\\.md line 5 says "Hermes Agent ${escapeRegExp(HERMES + suffix)}"; HERMES_AGENT_CURRENT in .* is "0\\.99\\.1"\\.`));
@@ -421,6 +421,19 @@ test("a constant with a multi-part pre-release or build tag matches docs that sa
     assert.equal(r.status, 0, `${tagged}: expected exit 0\n${r.stdout}${r.stderr}`);
     assert.ok(r.stdout.includes(`Hermes Agent ${tagged}\n`), r.stdout);
   }
+});
+
+test("a trailing hyphen in one document is not dropped from a tagged version", () => {
+  const tagged = "0.99.1-rc--1";
+  const r = check({
+    files: {
+      [HERMES_DIST]: `export const HERMES_AGENT_CURRENT = ${JSON.stringify(tagged)};\n`,
+      "README.md": README.replace(`Hermes Agent ${HERMES}.`, `Hermes Agent ${tagged}-.`),
+      "skills/agent-optimizer/SKILL.md": SKILL.replace(`Hermes Agent ${HERMES} `, `Hermes Agent ${tagged} `),
+    },
+  });
+  assert.equal(r.status, 1, `${r.stdout}${r.stderr}`);
+  assertSingleFailure(r, /README\.md line 5 says "Hermes Agent 0\.99\.1-rc--1-"; HERMES_AGENT_CURRENT in .* is "0\.99\.1-rc--1"\./);
 });
 
 test("a tagged constant does not match docs that give only its prefix", () => {
