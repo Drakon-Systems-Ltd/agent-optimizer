@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/@drakon-systems/agent-optimizer?color=cc3534&label=npm)](https://www.npmjs.com/package/@drakon-systems/agent-optimizer)
 [![license](https://img.shields.io/badge/license-proprietary-cc3534)](LICENSE.md)
-[![tests](https://img.shields.io/badge/tests-982-brightgreen)](https://github.com/Drakon-Systems-Ltd/agent-optimizer)
+[![tests](https://img.shields.io/badge/tests-990-brightgreen)](https://github.com/Drakon-Systems-Ltd/agent-optimizer)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 
 **Stop burning money on misconfigured OpenClaw agents.**
@@ -11,7 +11,7 @@ Audit, optimize, and secure your OpenClaw deployment. One install, one command, 
 
 **Free to install. Free to audit. Pay only when you want auto-fix.**
 
-**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** Auditor modules grouped by platform (OpenClaw, Hermes Agent, Claude Code — see [What It Audits](#what-it-audits)), 982 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
+**Multi-system: Claude Code + OpenClaw + Hermes Agent (read-only).** Auditor modules grouped by platform (OpenClaw, Hermes Agent, Claude Code — see [What It Audits](#what-it-audits)), 990 tests, 25 optimize dimensions, real `audit --fix` auto-apply. Current to OpenClaw v2026.12.3 and Hermes Agent 0.23.6.
 
 ## Install
 
@@ -140,7 +140,7 @@ The free audit shows every issue and every fix instruction. A license lets the C
 | Auditor | Checks |
 |---------|--------|
 | **Model Config** | Primary model, fallback diversity, cross-provider redundancy, thinkingDefault, legacy alias detection, thinking mode compatibility, unknown keys |
-| **Model Lifecycle** | Configured models (primary, fallbacks, `imageModel`, `tools.media.image.models`) that OpenAI, Anthropic or Google has retired, dated for retirement or replaced |
+| **Model Lifecycle** | Models in use that OpenAI, Anthropic or Google has retired, dated for retirement or replaced. Reads `model`, `imageModel`, `pdfModel`, `utilityModel`, `heartbeat.model`, `subagents.model` and `compaction.model` in `agents.defaults` (primary and fallbacks), each agent's own `model`, and `tools.media.image.models` |
 | **Auth Profiles** | Token expiry, duplicate keys, provider coverage, placeholder credential detection (.env) |
 | **Cost Estimator** | Monthly spend estimate, savings projection, expensive fallback warnings, subscription/self-hosted detection (LM Studio, Codex, Ollama, GitHub Copilot) |
 | **Token Efficiency** | Context window sizing, heartbeat frequency, subagent concurrency, compaction, pruning |

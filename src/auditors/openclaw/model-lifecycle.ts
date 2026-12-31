@@ -1,4 +1,5 @@
 import type { AuditResult, OpenClawConfig } from "../../types.js";
+import { configuredAgents } from "./legacy-config-keys.js";
 import { lookupModelLifecycle, type ModelLifecycleEntry, type ModelVendor } from "../../utils/model-lifecycle.js";
 
 const VENDOR_NAMES: Record<ModelVendor, string> = {
@@ -7,33 +8,61 @@ const VENDOR_NAMES: Record<ModelVendor, string> = {
   google: "Google",
 };
 
-/** Every configured model ref with the config path it sits at. Tolerates malformed values. */
-function configuredRefs(config: OpenClawConfig): Array<{ path: string; ref: string }> {
-  const found: Array<{ path: string; ref: string }> = [];
-  const add = (path: string, ref: unknown) => {
-    if (typeof ref === "string") found.push({ path, ref });
+// Model choices under agents.defaults. Left out on purpose: `models` (an
+// allow-list, not a choice) and the image, music, video and voice generation models.
+const DEFAULTS_MODEL_KEYS = [
+  "model",
+  "imageModel",
+  "pdfModel",
+  "utilityModel",
+  "heartbeat.model",
+  "subagents.model",
+  "compaction.model",
+];
+
+interface ConfiguredRef {
+  ref: string;
+  path: string; // where it sits; may contain an agent id
+  check: string; // the same path without the agent id
+}
+
+function field(value: unknown, dotPath: string): unknown {
+  return dotPath
+    .split(".")
+    .reduce<unknown>((v, key) => (v && typeof v === "object" ? (v as Record<string, unknown>)[key] : undefined), value);
+}
+
+/** Every model ref in the places this auditor covers. Tolerates malformed values. */
+function configuredRefs(config: OpenClawConfig): ConfiguredRef[] {
+  const found: ConfiguredRef[] = [];
+  const add = (path: string, check: string, ref: unknown) => {
+    if (typeof ref === "string") found.push({ path, check, ref });
+  };
+  // A choice is a plain ref, or an object with primary and fallbacks.
+  const addChoice = (path: string, check: string, value: unknown) => {
+    add(path, check, value);
+    add(`${path}.primary`, `${check}.primary`, field(value, "primary"));
+    const fallbacks = field(value, "fallbacks");
+    if (Array.isArray(fallbacks)) for (const f of fallbacks) add(`${path}.fallbacks`, `${check}.fallbacks`, f);
   };
 
-  const defaults = config.agents?.defaults;
-  for (const key of ["model", "imageModel"] as const) {
+  for (const key of DEFAULTS_MODEL_KEYS) {
     const path = `agents.defaults.${key}`;
-    const value: unknown = defaults?.[key];
-    add(path, value);
-    if (value && typeof value === "object") {
-      const { primary, fallbacks } = value as { primary?: unknown; fallbacks?: unknown };
-      add(`${path}.primary`, primary);
-      if (Array.isArray(fallbacks)) for (const f of fallbacks) add(`${path}.fallbacks`, f);
-    }
+    addChoice(path, path, field(config, path));
+  }
+  for (const { path, genericPath, agent } of configuredAgents(config)) {
+    addChoice(`${path}.model`, `${genericPath}.model`, field(agent, "model"));
   }
 
-  const imageModels: unknown = config.tools?.media?.image?.models;
+  const imageModels = field(config, "tools.media.image.models");
   if (Array.isArray(imageModels)) {
     for (const entry of imageModels) {
       if (typeof entry?.model !== "string") continue;
       // With a provider set, `model` is that provider's id even if it contains a
       // "/" (openrouter + "openai/gpt-4o" is an OpenRouter model).
       const provider = typeof entry.provider === "string" ? entry.provider : "";
-      add("tools.media.image.models", provider ? `${provider}/${entry.model}` : entry.model);
+      const path = "tools.media.image.models";
+      add(path, path, provider ? `${provider}/${entry.model}` : entry.model);
     }
   }
   return found;
@@ -54,13 +83,14 @@ function describe(ref: string, path: string, entry: ModelLifecycleEntry, replace
 
 /**
  * Flags configured models their own vendor has retired, dated for retirement or
- * replaced. Never auto-fixable: changing someone's model is their choice.
+ * replaced. Covers the model choices in agents.defaults (DEFAULTS_MODEL_KEYS),
+ * each agent's own model and tools.media.image.models. Never auto-fixable: changing someone's model is their choice.
  */
 export function auditModelLifecycle(config: OpenClawConfig, now: Date = new Date()): AuditResult[] {
   const results: AuditResult[] = [];
   const seen = new Set<string>();
 
-  for (const { path, ref } of configuredRefs(config)) {
+  for (const { path, check, ref } of configuredRefs(config)) {
     const key = `${path} ${ref}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -72,8 +102,8 @@ export function auditModelLifecycle(config: OpenClawConfig, now: Date = new Date
     const replacement = `${ref.slice(0, ref.indexOf("/"))}/${entry.replacement}`;
     results.push({
       category: "Model Lifecycle",
-      // Path only: `monitor run` uploads `check`, and promises no config values.
-      check: path,
+      // Path only, no agent id: `monitor run` uploads `check`, and promises no config values.
+      check,
       status: entry.status === "retired" ? "fail" : "warn",
       message: describe(ref, path, entry, replacement),
       fix: `Replace it with "${replacement}" (${entry.source})`,

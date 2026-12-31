@@ -189,9 +189,65 @@ describe("auditModelLifecycle", () => {
     ]);
   });
 
-  it.each(["imageModel", "model"])("reads a plain-string %s", (key) => {
-    const r = only({ agents: { defaults: { [key]: "openai/gpt-4.1-mini" } } } as OpenClawConfig);
-    expect(r.check).toBe(`agents.defaults.${key}`);
+  it.each([
+    "model",
+    "imageModel",
+    "pdfModel",
+    "utilityModel",
+    "heartbeat.model",
+    "subagents.model",
+    "compaction.model",
+  ])("reads agents.defaults.%s as a string and as primary plus fallbacks", (key) => {
+    const at = (value: unknown) => {
+      const [outer, inner] = key.split(".");
+      return { agents: { defaults: { [outer]: inner ? { [inner]: value } : value } } } as OpenClawConfig;
+    };
+    expect(only(at("openai/gpt-4o-mini")).check).toBe(`agents.defaults.${key}`);
+    const both = auditModelLifecycle(at({ primary: "openai/gpt-4o", fallbacks: ["openai/gpt-5"] }), NOW);
+    expect(both.map((r) => [r.status, r.check])).toEqual([
+      ["warn", `agents.defaults.${key}.primary`],
+      ["fail", `agents.defaults.${key}.fallbacks`],
+    ]);
+  });
+
+  it("reads each keyed agent's model, naming the agent only in the message", () => {
+    const config = {
+      agents: {
+        entries: {
+          writer: { model: "openai/gpt-5" },
+          "ops.eu": { model: { primary: "openai/gpt-5", fallbacks: ["google/gemini-2.5-pro"] } },
+        },
+        list: [{ model: "openai/o3" }], // ignored: entries win
+      },
+    } as unknown as OpenClawConfig;
+    const results = auditModelLifecycle(config, NOW);
+    expect(results.map((r) => [r.check, r.message.split(")")[0]])).toEqual([
+      ["agents.entries.*.model", "openai/gpt-5 (agents.entries.writer.model"],
+      ["agents.entries.*.model.primary", "openai/gpt-5 (agents.entries.ops.eu.model.primary"],
+      ["agents.entries.*.model.fallbacks", "google/gemini-2.5-pro (agents.entries.ops.eu.model.fallbacks"],
+    ]);
+  });
+
+  it("reads agents.list when there are no keyed agents", () => {
+    const config = {
+      agents: { list: [{ id: "main" }, { id: "b", model: "openai/gpt-5" }] },
+    } as unknown as OpenClawConfig;
+    expect(only(config).check).toBe("agents.list[1].model");
+  });
+
+  it("ignores the model allow-list and the media generation models", () => {
+    const config = {
+      agents: {
+        defaults: {
+          models: { "openai/gpt-5": {} },
+          imageGenerationModel: "openai/gpt-5",
+          musicGenerationModel: "openai/gpt-5",
+          videoGenerationModel: "openai/gpt-5",
+          voiceModel: "openai/gpt-5",
+        },
+      },
+    } as unknown as OpenClawConfig;
+    expect(auditModelLifecycle(config, NOW)).toEqual([]);
   });
 
   it("is never auto-fixable", () => {
@@ -203,6 +259,8 @@ describe("auditModelLifecycle", () => {
   it("does not throw on malformed config values", () => {
     const configs = [
       {},
+      { agents: { entries: { a: null, b: 3, c: { model: 4 } }, defaults: { heartbeat: "x", subagents: null } } },
+      { agents: { list: [null, "x", { model: [] }] } },
       { agents: { defaults: { model: null, imageModel: 5 } } },
       { agents: { defaults: { model: { primary: 5, fallbacks: {} }, imageModel: { fallbacks: [null, 7] } } } },
       { tools: { media: { image: { models: [null, 3, { model: 4 }, { provider: 1, model: "x" }] } } } },

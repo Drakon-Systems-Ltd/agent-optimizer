@@ -64,7 +64,7 @@ Each auditor is a pure function: `(config, context?) → AuditResult[]`
 | Module | What It Checks | Reads |
 |--------|---------------|-------|
 | `model-config` | Primary model, fallbacks, thinkingDefault, unknown keys | `openclaw.json` |
-| `model-lifecycle` | Configured models the vendor has retired, dated or replaced | `openclaw.json` |
+| `model-lifecycle` | Models the vendor has retired, dated or replaced: default, image, PDF, utility, heartbeat, subagent, compaction and per-agent models, `tools.media.image.models` | `openclaw.json` |
 | `auth-profiles` | Token expiry, duplicates, provider coverage | `auth-profiles.json` |
 | `token-efficiency` | Context window, heartbeat, subagents, compaction, pruning | `openclaw.json` |
 | `plugins` | Allowlist gaps, stale installs, orphaned entries | `openclaw.json` |
