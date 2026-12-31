@@ -39,7 +39,7 @@ function configuredRefs(config: OpenClawConfig): Array<{ path: string; ref: stri
   return found;
 }
 
-function describe(ref: string, path: string, entry: ModelLifecycleEntry, replacement: string | null): string {
+function describe(ref: string, path: string, entry: ModelLifecycleEntry, replacement: string): string {
   const vendor = VENDOR_NAMES[entry.provider];
   const subject = `${ref} (${path})`;
   switch (entry.status) {
@@ -48,7 +48,7 @@ function describe(ref: string, path: string, entry: ModelLifecycleEntry, replace
     case "ending":
       return `${subject} is being retired by ${vendor} on ${entry.date} — requests will fail after that`;
     case "replaced":
-      return `${subject} was replaced by ${vendor}: since ${entry.date} requests are answered by ${replacement ?? "another model"}`;
+      return `${subject} was replaced by ${vendor}: ${entry.date ? `since ${entry.date} ` : ""}requests are answered by ${replacement}`;
   }
 }
 
@@ -69,16 +69,14 @@ export function auditModelLifecycle(config: OpenClawConfig, now: Date = new Date
     if (!entry) continue;
 
     // Keep the user's own route: claude-cli/... is replaced by claude-cli/...
-    const replacement = entry.replacement ? `${ref.slice(0, ref.indexOf("/"))}/${entry.replacement}` : null;
+    const replacement = `${ref.slice(0, ref.indexOf("/"))}/${entry.replacement}`;
     results.push({
       category: "Model Lifecycle",
       // Path only: `monitor run` uploads `check`, and promises no config values.
       check: path,
       status: entry.status === "retired" ? "fail" : "warn",
       message: describe(ref, path, entry, replacement),
-      fix: replacement
-        ? `Replace it with "${replacement}" (${entry.source})`
-        : `Replace it with a model ${VENDOR_NAMES[entry.provider]} lists as active (${entry.source})`,
+      fix: `Replace it with "${replacement}" (${entry.source})`,
     });
   }
   return results;

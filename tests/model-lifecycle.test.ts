@@ -20,18 +20,19 @@ describe("MODEL_LIFECYCLE table", () => {
     const keys = MODEL_LIFECYCLE.map((e) => `${e.provider}/${e.id}`);
     expect(new Set(keys).size).toBe(keys.length);
     for (const e of MODEL_LIFECYCLE) {
-      expect(new Date(`${e.date}T00:00:00Z`).toISOString().slice(0, 10)).toBe(e.date);
+      if (e.status !== "replaced") expect(e.date, e.id).toBeDefined();
+      if (e.date) expect(new Date(`${e.date}T00:00:00Z`).toISOString().slice(0, 10)).toBe(e.date);
       expect(e.source).toMatch(/^https:\/\//);
     }
   });
 
   it("never offers a listed model as a replacement", () => {
     const listed = new Set(MODEL_LIFECYCLE.map((e) => e.id));
-    expect(MODEL_LIFECYCLE.filter((e) => e.replacement && listed.has(e.replacement))).toEqual([]);
+    expect(MODEL_LIFECYCLE.filter((e) => listed.has(e.replacement))).toEqual([]);
   });
 
   it("keeps old ids in the cost table", () => {
-    for (const ref of ["openai/gpt-4o", "openai/gpt-4o-mini", "google-ai/gemini-2.5-flash", "anthropic/claude-sonnet-4-5"]) {
+    for (const ref of ["openai/gpt-4o", "openai/gpt-4o-mini", "google-ai/gemini-2.5-flash", "anthropic/claude-sonnet-4-5", "anthropic/claude-opus-4-5"]) {
       expect(getModelCost(ref), ref).not.toBeNull();
       expect(lookupModelLifecycle(ref, NOW), ref).not.toBeNull();
     }
@@ -43,17 +44,29 @@ describe("lookupModelLifecycle", () => {
     ["openai/gpt-4.1-mini", "ending", "2027-01-14", "gpt-6-luna"],
     ["openai/gpt-5.1", "ending", "2027-04-01", "gpt-6.2-sol"],
     ["openai/gpt-5.4-nano", "ending", "2027-04-01", "gpt-6-luna"],
-    ["openai/gpt-5", "retired", "2026-12-11", undefined],
-    ["openai/gpt-4.1-nano", "retired", "2026-10-23", undefined],
+    ["openai/gpt-5.1-2025-11-13", "ending", "2027-04-01", "gpt-6.2-sol"],
+    ["openai/gpt-5", "retired", "2026-12-11", "gpt-6.2-sol"],
+    ["openai/gpt-5-mini-2025-08-07", "retired", "2026-12-11", "gpt-6.1-terra"],
+    ["openai/gpt-4.1-nano", "retired", "2026-10-23", "gpt-5.6-luna"],
+    ["openai/gpt-4", "retired", "2026-10-23", "gpt-5.6-sol"],
+    ["openai/o4-mini", "retired", "2026-10-23", "gpt-5.6-terra"],
+    ["openai/gpt-3.5-turbo-1106", "retired", "2026-09-28", "gpt-5.6-terra"],
+    ["anthropic/claude-opus-4-5", "ending", "2027-01-22", "claude-opus-5-6"],
+    ["anthropic/claude-opus-4-1-20250805", "retired", "2026-08-05", "claude-opus-4-8"],
     ["anthropic/claude-sonnet-4-5", "retired", "2026-11-30", "claude-sonnet-5-6"],
     ["claude-cli/claude-3-haiku-20240307", "retired", "2026-04-20", "claude-haiku-5-5"],
     ["google/gemini-2.0-flash", "retired", "2026-06-01", "gemini-3.6-flash"],
     ["google-ai/gemini-2.5-flash", "replaced", "2026-12-01", "gemini-3.5-flash-lite"],
+    ["google/gemini-2.0-flash-lite", "retired", "2026-06-01", "gemini-3.5-flash-lite"],
+    ["google/gemini-3.1-flash-lite", "ending", "2027-05-07", "gemini-3.5-flash-lite"],
+    ["google/gemini-3-pro-preview", "retired", "2026-03-09", "gemini-3.1-pro-preview"],
+    ["google/gemini-2.5-pro", "replaced", "2026-12-01", "gemini-3.8-flash"],
+    ["google/gemini-3.7-flash", "replaced", undefined, "gemini-3.8-flash"],
+    ["google/gemini-3.5-flash", "replaced", undefined, "gemini-3.6-flash"],
     ["gemini/gemini-2.5-flash", "replaced", "2026-12-01", "gemini-3.5-flash-lite"],
   ])("%s is %s", (ref, status, date, replacement) => {
     const entry = lookupModelLifecycle(ref, NOW);
-    expect(entry).toMatchObject({ status, date });
-    expect(entry!.replacement).toBe(replacement);
+    expect([entry?.status, entry?.date, entry?.replacement]).toEqual([status, date, replacement]);
   });
 
   it.each([
@@ -63,12 +76,23 @@ describe("lookupModelLifecycle", () => {
     "anthropic/claude-sonnet-4-6",
     "anthropic/claude-haiku-5-5",
     "anthropic/claude-haiku-4-5-20251001",
-    "anthropic/claude-opus-4-5",
+    "anthropic/claude-opus-5-6",
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-opus-4-7",
+    "anthropic/claude-opus-4-6",
+    "anthropic/claude-fable-5",
+    "anthropic/claude-fable-5-2",
     "openai/gpt-6-luna",
     "openai/gpt-5.4",
     "openai/gpt-4.1-mini-custom",
-    "openai/gpt-4",
+    "openai/gpt-4-custom",
     "google/gemini-2.5-flash-lite",
+    "google/gemini-3.8-flash",
+    "google/gemini-3.6-flash",
+    "google/gemini-3.5-flash-lite",
+    "google/gemini-3.1-pro-preview",
     // Other routes to the same models.
     "openrouter/openai/gpt-4o",
     "openrouter/gpt-4o",
@@ -110,12 +134,11 @@ describe("auditModelLifecycle", () => {
     expect(r.fix).toContain("https://platform.claude.com/");
   });
 
-  it("names no replacement when none is known", () => {
-    const r = only(withPrimary("openai/o3"));
-    expect(r.status).toBe("fail");
-    expect(r.fix).toBe(
-      "Replace it with a model OpenAI lists as active (https://developers.openai.com/api/docs/deprecations)"
-    );
+  it("gives no date for a replaced model the vendor did not date", () => {
+    const r = only(withPrimary("google/gemini-3.7-flash"));
+    expect(r.status).toBe("warn");
+    expect(r.message).toContain("was replaced by Google: requests are answered by google/gemini-3.8-flash");
+    expect(r.message).not.toMatch(/since|undefined/);
   });
 
   it("warns before the date and fails after it", () => {
