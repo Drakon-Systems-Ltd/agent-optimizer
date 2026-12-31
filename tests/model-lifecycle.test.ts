@@ -197,7 +197,7 @@ describe("auditModelLifecycle", () => {
           image: {
             models: [
               { provider: "openai", model: "gpt-4o-mini" },
-              { model: "openai/gpt-4o-mini" },
+              { provider: "openai", model: "gpt-4o-mini" },
               { provider: "openrouter", model: "openai/gpt-4o" },
             ],
           },
@@ -289,7 +289,6 @@ describe("auditModelLifecycle", () => {
 
     it.each([
       ["provider plus model", gpt5, {}],
-      ["a full ref", { model: "openai/gpt-5" }, {}],
       ["any capability tag", { ...gpt5, capabilities: ["audio"] }, {}],
       ["type provider, even with a command", { ...gpt5, type: "provider", command: "x" }, {}],
       ["its own vendor baseUrl, whatever the kinds say", { ...gpt5, baseUrl: "https://api.openai.com/v1" }, { image: { baseUrl: ELSEWHERE } }],
@@ -301,6 +300,8 @@ describe("auditModelLifecycle", () => {
     it.each([
       ["type cli", { ...gpt5, type: "cli" }, {}],
       ["only a command", { ...gpt5, command: "whisper" }, {}],
+      ["no provider", { model: "openai/gpt-5" }, {}],
+      ["a blank provider", { provider: " ", model: "openai/gpt-5" }, {}],
       ["its own baseUrl elsewhere", { ...gpt5, baseUrl: ELSEWHERE }, {}],
       ["its own unusable baseUrl", { ...gpt5, baseUrl: "${URL}" }, { image: { baseUrl: "https://api.openai.com/v1" } }],
       ["an image baseUrl elsewhere", gpt5, { image: { baseUrl: ELSEWHERE } }],
@@ -316,10 +317,20 @@ describe("auditModelLifecycle", () => {
 
     it("skips a provider that models.providers sends elsewhere", () => {
       const config: OpenClawConfig = {
-        tools: { media: { models: [gpt5, { model: "anthropic/claude-sonnet-4-5" }] } },
+        tools: { media: { models: [gpt5, { provider: "anthropic", model: "claude-sonnet-4-5" }] } },
         models: { providers: { openai: { baseUrl: ELSEWHERE } } },
       };
       expect(only(config).message).toContain("anthropic/claude-sonnet-4-5 (tools.media.models)");
+    });
+
+    it("reads gemini as google when models.providers sets an address", () => {
+      const config = (baseUrl?: string) =>
+        ({
+          tools: { media: { models: [{ provider: "gemini", model: "gemini-2.0-flash" }] } },
+          models: { providers: { google: { baseUrl } } },
+        }) as OpenClawConfig;
+      expect(auditModelLifecycle(config(ELSEWHERE), NOW)).toEqual([]);
+      expect(auditModelLifecycle(config(), NOW)).toHaveLength(1);
     });
 
     it("does not read the old audio and video lists", () => {

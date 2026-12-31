@@ -34,7 +34,7 @@ const DEFAULTS_MODEL_KEYS = [
 // Model choices of a single agent.
 const AGENT_MODEL_KEYS = ["model", "utilityModel", "subagents.model"];
 
-// OpenClaw reads the first; doctor moves the entries of the second into it. The
+// OpenClaw reads the first; doctor moves matching entries of the second into it. The
 // old audio and video lists are not read.
 const MEDIA_MODEL_LISTS = ["tools.media.models", "tools.media.image.models"];
 
@@ -82,11 +82,11 @@ function configuredRefs(config: OpenClawConfig): ConfiguredRef[] {
       if (typeof entry?.model !== "string") continue;
       // A CLI entry runs a local command; its model is not sent to a provider.
       if ((entry.type ?? (entry.command ? "cli" : "provider")) === "cli") continue;
-      // With a provider set, `model` is that provider's id even if it contains a
-      // "/" (openrouter + "openai/gpt-4o" is an OpenRouter model).
-      const provider = typeof entry.provider === "string" ? entry.provider : "";
-      const ref = provider ? `${provider}/${entry.model}` : entry.model;
-      add(path, path, ref, entry.baseUrl === undefined ? kindBaseUrls : [entry.baseUrl]);
+      // OpenClaw sends nothing for an entry without a provider.
+      if (typeof entry.provider !== "string" || !entry.provider.trim()) continue;
+      // `model` is that provider's id even if it contains a "/" (openrouter +
+      // "openai/gpt-4o" is an OpenRouter model).
+      add(path, path, `${entry.provider}/${entry.model}`, entry.baseUrl === undefined ? kindBaseUrls : [entry.baseUrl]);
     }
   }
   return found;
@@ -100,6 +100,12 @@ function isOtherAddress(baseUrl: unknown, vendor: ModelVendor): boolean {
   return host !== API_HOSTS[vendor] && !host.endsWith(`.${API_HOSTS[vendor]}`);
 }
 
+/** Provider id for the address lookup. OpenClaw reads a media entry's `gemini` as `google`. */
+function addressId(provider: string): string {
+  const id = provider.trim().toLowerCase();
+  return id === "gemini" ? "google" : id;
+}
+
 /**
  * True when models.providers sends this provider's requests, or those of any of
  * its models, somewhere other than the vendor's own API host. Such an address
@@ -107,7 +113,7 @@ function isOtherAddress(baseUrl: unknown, vendor: ModelVendor): boolean {
  */
 function hasOtherAddress(config: OpenClawConfig, provider: string, vendor: ModelVendor): boolean {
   return Object.entries(field(config, "models.providers") ?? {}).some(([id, entry]) => {
-    if (id.trim().toLowerCase() !== provider.toLowerCase()) return false;
+    if (addressId(id) !== addressId(provider)) return false;
     const models = field(entry, "models");
     return [entry, ...(Array.isArray(models) ? models : [])].some((v) => isOtherAddress(field(v, "baseUrl"), vendor));
   });

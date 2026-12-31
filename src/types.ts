@@ -102,7 +102,7 @@ export interface OpenClawConfig {
       deny?: string[];
     }>;
     // Media-understanding models. OpenClaw 2026.12 uses only the shared `models`;
-    // doctor moves the older per-kind `models` lists into it.
+    // doctor moves matching entries of the older per-kind `models` lists into it.
     media?: {
       models?: MediaModelRef[];
       image?: { enabled?: boolean; models?: MediaModelRef[] };
