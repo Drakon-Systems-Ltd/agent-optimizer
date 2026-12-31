@@ -447,7 +447,8 @@ export function configuredAgents(
   }
   const list = getPath(config, ["agents", "list"]);
   if (!Array.isArray(list)) return [];
-  return list.map((agent, i) => ({ path: `agents.list[${i}]`, genericPath: `agents.list[${i}]`, agent }));
+  // flatMap skips array holes and keeps the original indexes; map would return the holes.
+  return list.flatMap((agent, i) => ({ path: `agents.list[${i}]`, genericPath: `agents.list[${i}]`, agent }));
 }
 
 export function auditLegacyConfigKeys(config: OpenClawConfig): AuditResult[] {

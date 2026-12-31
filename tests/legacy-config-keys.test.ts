@@ -446,6 +446,12 @@ describe("auditLegacyConfigKeys", () => {
       expect(find({ agents: { entries: { main: { model: "x" } } } }, "agents.entries.main.heartbeat")).toBeUndefined();
     });
 
+    it("skips array holes in agents.list and keeps the indexes", () => {
+      const config = { agents: { list: [, { heartbeat: {} }] } };
+      expect(() => find(config, "")).not.toThrow();
+      expect(find(config, "agents.list[1].heartbeat")).toBeDefined();
+    });
+
     it("flags defaultModel (moved to agents.defaults.model)", () => {
       const r = find({ defaultModel: "anthropic/claude-opus-5-5" }, "defaultModel");
       expect(r?.message).toContain("agents.defaults.model");
