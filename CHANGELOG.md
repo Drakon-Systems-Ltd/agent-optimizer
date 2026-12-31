@@ -13,15 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Anthropic or Google has retired (**fail**), or has dated for retirement or
   replaced (**warn**), with the date where the vendor gives one, the
   replacement and the vendor's page. It reads `model`, `imageModel`, `pdfModel`,
-  `utilityModel`, `subagents.model` and `compaction.model` in `agents.defaults`,
-  `model`, `utilityModel` and `subagents.model` of each agent (`agents.entries`,
-  else `agents.list`), all with their fallbacks, and `tools.media.image.models`.
-  A dated model becomes a fail by itself once its date passes. Never auto-fixed.
+  `utilityModel` and `subagents.model` in `agents.defaults`, `model`,
+  `utilityModel` and `subagents.model` of each agent (`agents.entries`, else
+  `agents.list`), all with their fallbacks, and the provider entries in
+  `tools.media.models` and the older `tools.media.image.models`. Other places a
+  model can be set, such as hooks, channel overrides, the exec reviewer and
+  `decisionModel`, aren't read. A dated model becomes a fail by itself once its date passes. Never auto-fixed.
   - Only the vendors' own provider ids are checked. OpenRouter and other
     aggregators, local runtimes and the old `openai-codex/` and `codex/` prefixes
     are skipped, and so is a provider when its `baseUrl` in `models.providers`, or
-    that of any of its models, isn't the vendor's own API. An address in an
-    agent's own `models.json` isn't seen.
+    that of any of its models, isn't the vendor's own API. A media entry is skipped
+    when its own `baseUrl` isn't (or, if it has none, the one set for image, audio
+    or video). An address in an agent's own `models.json` isn't seen.
   - The dates are the API's. An `openai/` model used through a ChatGPT login is
     judged by them too, though OpenAI keeps a separate list for that login.
 
