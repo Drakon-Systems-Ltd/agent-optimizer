@@ -20,6 +20,10 @@ import { auditChannelSecurity } from "./channel-security.js";
  * imports this one list so verification can never silently under-check a new
  * hard-fail class (the dangerous, too-lenient direction).
  *
+ * Deliberately absent: auditModelLifecycle. Its verdict depends on today's date
+ * and a retired model does not stop a config from loading, so it must never roll
+ * back an otherwise good apply.
+ *
  * TODO(future): tag purity on the full runOpenClawAuditors registry (index.ts)
  * and derive both this list and that one from a single source. A shared constant
  * is the right scope for now.

@@ -15,7 +15,7 @@ export function auditToolsByProvider(config: OpenClawConfig): AuditResult[] {
         check: "Empty provider key",
         status: "warn",
         message: "tools.byProvider has an empty-string key — likely a config typo, this entry will never match a real provider",
-        fix: 'Replace "" with a real provider key (e.g. "openai/gpt-5.2")',
+        fix: 'Replace "" with a real provider key (e.g. "openai/gpt-6-luna")',
       });
       continue;
     }

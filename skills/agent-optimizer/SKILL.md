@@ -257,7 +257,7 @@ agent-optimizer rollback                 # restore the newest generation
 `audit` runs a separate group of auditor modules per detected platform. The groups
 are listed separately; no single combined total is claimed here.
 
-**OpenClaw:** Model Config, Auth Profiles, Cost Estimator, Token Efficiency,
+**OpenClaw:** Model Config, Model Lifecycle, Auth Profiles, Cost Estimator, Token Efficiency,
 Cache Efficiency, Bootstrap Files, Plugins, Legacy Overrides,
 Legacy Config (`legacy-config-keys`), Config Includes (`$include` resolution),
 Tool Permissions, Provider Failover, Channel Security, Memory Search, Local Models, Hooks Deprecations,

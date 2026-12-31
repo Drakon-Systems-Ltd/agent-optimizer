@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Model Lifecycle auditor (#43).** Flags configured models that OpenAI,
+  Anthropic or Google has retired (**fail**), or has dated for retirement or
+  replaced (**warn**), with the date, the replacement where known and the
+  vendor's page. It reads `agents.defaults.model`, `agents.defaults.imageModel`
+  (primary and fallbacks) and `tools.media.image.models`. A dated model becomes
+  a fail by itself once its date passes. Only the vendors' own routes are
+  checked; OpenRouter and other aggregators, local runtimes and the
+  ChatGPT-login routes (`openai-codex/`, `codex/`) are not. Never auto-fixed.
+
+### Fixed
+
+- Fix text no longer suggests models on their way out: vision refs now suggest
+  `openai/gpt-6-luna` instead of `gpt-4.1-mini`, the primary model example is
+  `anthropic/claude-sonnet-5-6`, and the `tools.byProvider` example is
+  `openai/gpt-6-luna` (#43).
+
 ## [0.17.1]
 
 ### Documentation
