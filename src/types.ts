@@ -150,6 +150,7 @@ export interface AgentDefaults {
   maxConcurrent?: number;
   subagents?: {
     maxConcurrent?: number;
+    model?: AgentModelRef;
   };
   thinkingDefault?: string;
   imageMaxDimensionPx?: number;
@@ -208,6 +209,9 @@ export interface AgentEntry {
   name: string;
   workspace: string;
   agentDir: string;
+  model?: AgentModelRef;
+  utilityModel?: AgentModelRef;
+  subagents?: { model?: AgentModelRef };
   tools?: {
     alsoAllow?: string[];
     deny?: string[];

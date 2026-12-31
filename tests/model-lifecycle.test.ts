@@ -59,7 +59,7 @@ describe("lookupModelLifecycle", () => {
     ["google-ai/gemini-2.5-flash", "replaced", "2026-12-01", "gemini-3.5-flash-lite"],
     ["google/gemini-2.0-flash-lite", "retired", "2026-06-01", "gemini-3.5-flash-lite"],
     ["google/gemini-3.1-flash-lite", "ending", "2027-05-07", "gemini-3.5-flash-lite"],
-    ["google/gemini-3-pro-preview", "retired", "2026-03-09", "gemini-3.1-pro-preview"],
+    ["google/gemini-3.1-flash-lite-preview", "ending", "2027-05-07", "gemini-3.5-flash-lite"],
     ["google/gemini-2.5-pro", "replaced", "2026-12-01", "gemini-3.8-flash"],
     ["google/gemini-3.7-flash", "replaced", undefined, "gemini-3.8-flash"],
     ["google/gemini-3.5-flash", "replaced", undefined, "gemini-3.6-flash"],
@@ -93,6 +93,7 @@ describe("lookupModelLifecycle", () => {
     "google/gemini-3.6-flash",
     "google/gemini-3.5-flash-lite",
     "google/gemini-3.1-pro-preview",
+    "google/gemini-3-pro-preview", // OpenClaw sends its successor
     // Other routes to the same models.
     "openrouter/openai/gpt-4o",
     "openrouter/gpt-4o",
@@ -112,6 +113,26 @@ describe("lookupModelLifecycle", () => {
     expect(lookupModelLifecycle(ref, NOW)).toBeNull();
   });
 
+  it.each([
+    // [ref, listed]: provider and model as OpenClaw reads them.
+    ["OpenAI/gpt-4o", true],
+    [" openai / gpt-4o ", true],
+    ["openai/gpt-4o@work", true],
+    ["openai/gpt-4o @ work", true],
+    ["openai/gpt-4o@", false],
+    ["openai/GPT-4o", false],
+    ["openai/gpt-4o:high", false],
+    // A date or a quantisation tag after "@" belongs to the model id.
+    ["openai/gpt-4o@20240513", false],
+    ["openai/gpt-4o@20240513@work", false],
+    ["openai/gpt-4o@q4_k_m", false],
+    ["openai/gpt-4o@iq4", false],
+    ["openai/gpt-4o@8bit", false],
+    ["openai/gpt-4o@202405139", true],
+  ])("reads %j as listed: %s", (ref, listed) => {
+    expect(lookupModelLifecycle(ref, NOW) !== null).toBe(listed);
+  });
+
   it("turns a dated model into a retired one the day after its date", () => {
     const at = (iso: string) => lookupModelLifecycle("openai/gpt-4o", new Date(iso))?.status;
     expect(at("2027-01-14T23:59:59Z")).toBe("ending");
@@ -129,15 +150,19 @@ describe("auditModelLifecycle", () => {
     expect(r.status).toBe("fail");
     expect(r.check).toBe("agents.defaults.model.primary"); // uploaded by monitor: no config values
     expect(r.message).toContain("claude-cli/claude-sonnet-4-5 (agents.defaults.model.primary)");
-    expect(r.message).toContain("was retired by Anthropic on 2026-11-30");
+    expect(r.message).toContain("was retired by Anthropic on 2026-11-30 — API requests to it fail");
     expect(r.fix).toContain('"claude-cli/claude-sonnet-5-6"');
     expect(r.fix).toContain("https://platform.claude.com/");
+  });
+
+  it("keeps the user's provider and auth profile in the suggested replacement", () => {
+    expect(only(withPrimary("OpenAI/gpt-4o@work")).fix).toContain('"OpenAI/gpt-6-luna@work"');
   });
 
   it("gives no date for a replaced model the vendor did not date", () => {
     const r = only(withPrimary("google/gemini-3.7-flash"));
     expect(r.status).toBe("warn");
-    expect(r.message).toContain("was replaced by Google: requests are answered by google/gemini-3.8-flash");
+    expect(r.message).toContain("was replaced by Google: API requests are answered by google/gemini-3.8-flash");
     expect(r.message).not.toMatch(/since|undefined/);
   });
 
@@ -146,7 +171,7 @@ describe("auditModelLifecycle", () => {
     const before = only(config);
     const after = only(config, new Date("2027-01-15T00:00:00Z"));
     expect(before.status).toBe("warn");
-    expect(before.message).toContain("is being retired by OpenAI on 2027-01-14");
+    expect(before.message).toContain("is being retired by OpenAI on 2027-01-14 — API requests will fail after that");
     expect(after.status).toBe("fail");
     expect(after.check).toBe(before.check); // finding ids stay stable across the date
   });
@@ -194,7 +219,6 @@ describe("auditModelLifecycle", () => {
     "imageModel",
     "pdfModel",
     "utilityModel",
-    "heartbeat.model",
     "subagents.model",
     "compaction.model",
   ])("reads agents.defaults.%s as a string and as primary plus fallbacks", (key) => {
@@ -210,11 +234,11 @@ describe("auditModelLifecycle", () => {
     ]);
   });
 
-  it("reads each keyed agent's model, naming the agent only in the message", () => {
+  it("reads each keyed agent's models, naming the agent only in the message", () => {
     const config = {
       agents: {
         entries: {
-          writer: { model: "openai/gpt-5" },
+          writer: { model: "openai/gpt-5", utilityModel: "openai/gpt-4o", subagents: { model: "openai/gpt-4.1" } },
           "ops.eu": { model: { primary: "openai/gpt-5", fallbacks: ["google/gemini-2.5-pro"] } },
         },
         list: [{ model: "openai/o3" }], // ignored: entries win
@@ -223,16 +247,79 @@ describe("auditModelLifecycle", () => {
     const results = auditModelLifecycle(config, NOW);
     expect(results.map((r) => [r.check, r.message.split(")")[0]])).toEqual([
       ["agents.entries.*.model", "openai/gpt-5 (agents.entries.writer.model"],
+      ["agents.entries.*.utilityModel", "openai/gpt-4o (agents.entries.writer.utilityModel"],
+      ["agents.entries.*.subagents.model", "openai/gpt-4.1 (agents.entries.writer.subagents.model"],
       ["agents.entries.*.model.primary", "openai/gpt-5 (agents.entries.ops.eu.model.primary"],
       ["agents.entries.*.model.fallbacks", "google/gemini-2.5-pro (agents.entries.ops.eu.model.fallbacks"],
     ]);
   });
 
   it("reads agents.list when there are no keyed agents", () => {
-    const config = {
-      agents: { list: [{ id: "main" }, { id: "b", model: "openai/gpt-5" }] },
-    } as unknown as OpenClawConfig;
+    const agent = { name: "a", workspace: "/w", agentDir: "/a" };
+    const config: OpenClawConfig = {
+      agents: { list: [{ ...agent, id: "main" }, { ...agent, id: "b", model: "openai/gpt-5" }] },
+    };
     expect(only(config).check).toBe("agents.list[1].model");
+  });
+
+  it("skips array holes in agents.list and keeps the indexes", () => {
+    const config = { agents: { list: [, { model: "openai/gpt-5" }] } } as unknown as OpenClawConfig;
+    expect(() => auditModelLifecycle(config, NOW)).not.toThrow();
+    expect(only(config).check).toBe("agents.list[1].model");
+  });
+
+  it("ignores the retired heartbeat block", () => {
+    const config = { agents: { defaults: { heartbeat: { model: "openai/gpt-5" } } } } as OpenClawConfig;
+    expect(auditModelLifecycle(config, NOW)).toEqual([]);
+  });
+
+  describe("with models.providers", () => {
+    const findings = (providers: unknown, primary = "openai/gpt-5") =>
+      auditModelLifecycle({ ...withPrimary(primary), models: { providers } }, NOW).length;
+
+    it.each([
+      ["a local server", { openai: { baseUrl: "http://127.0.0.1:1234/v1", api: "openai-completions", models: [{ id: "gpt-5" }] } }],
+      ["a look-alike host", { openai: { baseUrl: "https://api.openai.com.example.net/v1" } }],
+      ["the vendor host only in the user part", { openai: { baseUrl: "https://api.openai.com@example.net/v1" } }],
+      ["another vendor's host", { openai: { baseUrl: "https://api.anthropic.com" } }],
+      ["another address on one model only", { openai: { models: [{ id: "a" }, { id: "b", baseUrl: "http://10.0.0.2/v1" }] } }],
+      ["a provider id in capitals", { " OpenAI ": { baseUrl: "http://127.0.0.1:1234/v1" } }],
+      ["one of two entries elsewhere", { openai: {}, OpenAI: { baseUrl: "http://127.0.0.1:1234/v1" } }],
+      ["an unusable URL", { openai: { baseUrl: "${OPENAI_URL}" } }],
+      ["a baseUrl that is not a string", { openai: { baseUrl: { env: "OPENAI_URL" } } }],
+    ])("is silent for %s", (_name, providers) => {
+      expect(findings(providers)).toBe(0);
+    });
+
+    it.each([
+      ["the official address", { openai: { baseUrl: "https://api.openai.com/v1" } }],
+      ["a regional official address", { openai: { baseUrl: "https://us.api.openai.com/v1" } }],
+      ["an entry without a baseUrl", { openai: { apiKey: "x", models: [{ id: "gpt-5" }] } }],
+      ["another provider's address", { anthropic: { baseUrl: "http://127.0.0.1:1234" } }],
+      ["malformed entries", { openai: { models: [null, 3] }, OpenAI: null, x: "y" }],
+      ["malformed providers", 5],
+      ["null providers", null],
+    ])("still flags with %s", (_name, providers) => {
+      expect(findings(providers)).toBe(1);
+    });
+
+    it("matches a ref written in capitals", () => {
+      expect(findings({ openai: { baseUrl: "http://127.0.0.1:1234/v1" } }, "OpenAI/gpt-5")).toBe(0);
+    });
+
+    it("leaves other vendors' findings in place", () => {
+      const config: OpenClawConfig = {
+        agents: { defaults: { model: { primary: "openai/gpt-5", fallbacks: ["anthropic/claude-sonnet-4-5"] } } },
+        models: { providers: { openai: { baseUrl: "http://127.0.0.1:1234/v1" } } },
+      };
+      expect(only(config).message).toContain("anthropic/claude-sonnet-4-5");
+    });
+
+    it("does not throw on a malformed models block", () => {
+      for (const models of [null, 5, "x", []]) {
+        expect(() => auditModelLifecycle({ ...withPrimary("openai/gpt-5"), models }, NOW)).not.toThrow();
+      }
+    });
   });
 
   it("ignores the model allow-list and the media generation models", () => {
@@ -259,8 +346,8 @@ describe("auditModelLifecycle", () => {
   it("does not throw on malformed config values", () => {
     const configs = [
       {},
-      { agents: { entries: { a: null, b: 3, c: { model: 4 } }, defaults: { heartbeat: "x", subagents: null } } },
-      { agents: { list: [null, "x", { model: [] }] } },
+      { agents: { entries: { a: null, b: 3, c: { model: 4 } }, defaults: { subagents: null } } },
+      { agents: { list: [null, "x", { model: [], subagents: "x" }] } },
       { agents: { defaults: { model: null, imageModel: 5 } } },
       { agents: { defaults: { model: { primary: 5, fallbacks: {} }, imageModel: { fallbacks: [null, 7] } } } },
       { tools: { media: { image: { models: [null, 3, { model: 4 }, { provider: 1, model: "x" }] } } } },

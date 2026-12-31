@@ -1,6 +1,11 @@
 import type { AuditResult, OpenClawConfig } from "../../types.js";
 import { configuredAgents } from "./legacy-config-keys.js";
-import { lookupModelLifecycle, type ModelLifecycleEntry, type ModelVendor } from "../../utils/model-lifecycle.js";
+import {
+  lookupModelLifecycle,
+  splitModelRef,
+  type ModelLifecycleEntry,
+  type ModelVendor,
+} from "../../utils/model-lifecycle.js";
 
 const VENDOR_NAMES: Record<ModelVendor, string> = {
   openai: "OpenAI",
@@ -8,17 +13,26 @@ const VENDOR_NAMES: Record<ModelVendor, string> = {
   google: "Google",
 };
 
+const API_HOSTS: Record<ModelVendor, string> = {
+  openai: "api.openai.com",
+  anthropic: "api.anthropic.com",
+  google: "generativelanguage.googleapis.com",
+};
+
 // Model choices under agents.defaults. Left out on purpose: `models` (an
-// allow-list, not a choice) and the image, music, video and voice generation models.
+// allow-list, not a choice), the image, music, video and voice generation models,
+// and the retired heartbeat block, which the Legacy Config auditor reports.
 const DEFAULTS_MODEL_KEYS = [
   "model",
   "imageModel",
   "pdfModel",
   "utilityModel",
-  "heartbeat.model",
   "subagents.model",
   "compaction.model",
 ];
+
+// Model choices of a single agent.
+const AGENT_MODEL_KEYS = ["model", "utilityModel", "subagents.model"];
 
 interface ConfiguredRef {
   ref: string;
@@ -36,7 +50,7 @@ function field(value: unknown, dotPath: string): unknown {
 function configuredRefs(config: OpenClawConfig): ConfiguredRef[] {
   const found: ConfiguredRef[] = [];
   const add = (path: string, check: string, ref: unknown) => {
-    if (typeof ref === "string") found.push({ path, check, ref });
+    if (typeof ref === "string") found.push({ path, check, ref: ref.trim() });
   };
   // A choice is a plain ref, or an object with primary and fallbacks.
   const addChoice = (path: string, check: string, value: unknown) => {
@@ -51,7 +65,7 @@ function configuredRefs(config: OpenClawConfig): ConfiguredRef[] {
     addChoice(path, path, field(config, path));
   }
   for (const { path, genericPath, agent } of configuredAgents(config)) {
-    addChoice(`${path}.model`, `${genericPath}.model`, field(agent, "model"));
+    for (const key of AGENT_MODEL_KEYS) addChoice(`${path}.${key}`, `${genericPath}.${key}`, field(agent, key));
   }
 
   const imageModels = field(config, "tools.media.image.models");
@@ -68,23 +82,44 @@ function configuredRefs(config: OpenClawConfig): ConfiguredRef[] {
   return found;
 }
 
+/**
+ * True when models.providers sends this provider's requests, or those of any of
+ * its models, somewhere other than the vendor's own API host. Such an address
+ * keeps its own catalogue. Only openclaw.json is seen, not an agent's models.json.
+ */
+function hasOtherAddress(config: OpenClawConfig, provider: string, vendor: ModelVendor): boolean {
+  const isVendorHost = (baseUrl: unknown): boolean => {
+    if (typeof baseUrl !== "string" || !URL.canParse(baseUrl)) return false;
+    const host = new URL(baseUrl).hostname;
+    return host === API_HOSTS[vendor] || host.endsWith(`.${API_HOSTS[vendor]}`);
+  };
+  return Object.entries(field(config, "models.providers") ?? {}).some(([id, entry]) => {
+    if (id.trim().toLowerCase() !== provider.toLowerCase()) return false;
+    const models = field(entry, "models");
+    return [entry, ...(Array.isArray(models) ? models : [])]
+      .map((v) => field(v, "baseUrl"))
+      .some((baseUrl) => baseUrl !== undefined && !isVendorHost(baseUrl));
+  });
+}
+
 function describe(ref: string, path: string, entry: ModelLifecycleEntry, replacement: string): string {
   const vendor = VENDOR_NAMES[entry.provider];
   const subject = `${ref} (${path})`;
   switch (entry.status) {
     case "retired":
-      return `${subject} was retired by ${vendor} on ${entry.date} — requests to it fail`;
+      return `${subject} was retired by ${vendor} on ${entry.date} — API requests to it fail`;
     case "ending":
-      return `${subject} is being retired by ${vendor} on ${entry.date} — requests will fail after that`;
+      return `${subject} is being retired by ${vendor} on ${entry.date} — API requests will fail after that`;
     case "replaced":
-      return `${subject} was replaced by ${vendor}: ${entry.date ? `since ${entry.date} ` : ""}requests are answered by ${replacement}`;
+      return `${subject} was replaced by ${vendor}: ${entry.date ? `since ${entry.date} ` : ""}API requests are answered by ${replacement}`;
   }
 }
 
 /**
  * Flags configured models their own vendor has retired, dated for retirement or
- * replaced. Covers the model choices in agents.defaults (DEFAULTS_MODEL_KEYS),
- * each agent's own model and tools.media.image.models. Never auto-fixable: changing someone's model is their choice.
+ * replaced, by the vendor's API dates. Covers DEFAULTS_MODEL_KEYS in
+ * agents.defaults, AGENT_MODEL_KEYS of each agent and tools.media.image.models.
+ * Never auto-fixable: changing someone's model is their choice.
  */
 export function auditModelLifecycle(config: OpenClawConfig, now: Date = new Date()): AuditResult[] {
   const results: AuditResult[] = [];
@@ -97,12 +132,15 @@ export function auditModelLifecycle(config: OpenClawConfig, now: Date = new Date
 
     const entry = lookupModelLifecycle(ref, now);
     if (!entry) continue;
+    const { provider, profile } = splitModelRef(ref);
+    if (hasOtherAddress(config, provider, entry.provider)) continue;
 
-    // Keep the user's own route: claude-cli/... is replaced by claude-cli/...
-    const replacement = `${ref.slice(0, ref.indexOf("/"))}/${entry.replacement}`;
+    // Keep the user's own provider and profile: claude-cli/... is replaced by claude-cli/...
+    const replacement = `${provider}/${entry.replacement}${profile ? `@${profile}` : ""}`;
     results.push({
       category: "Model Lifecycle",
       // Path only, no agent id: `monitor run` uploads `check`, and promises no config values.
+      // The price: several findings in one place share a check, so their ids get -2, -3 by order.
       check,
       status: entry.status === "retired" ? "fail" : "warn",
       message: describe(ref, path, entry, replacement),

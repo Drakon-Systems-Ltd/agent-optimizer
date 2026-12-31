@@ -120,9 +120,11 @@ export const MODEL_LIFECYCLE: readonly ModelLifecycleEntry[] = [
     "gemini-2.0-flash-lite",
     "gemini-2.0-flash-lite-001",
   ]),
-  ...dated("google", "retired", "2026-05-25", "gemini-3.5-flash-lite", ["gemini-3.1-flash-lite-preview"]),
-  ...dated("google", "ending", "2027-05-07", "gemini-3.5-flash-lite", ["gemini-3.1-flash-lite"]),
-  ...dated("google", "retired", "2026-03-09", "gemini-3.1-pro-preview", ["gemini-3-pro-preview"]),
+  // OpenClaw sends this preview as gemini-3.1-flash-lite, and gemini-3-pro-preview (so not listed) as gemini-3.1-pro-preview: modelIdNormalization in its dist/extensions/google/openclaw.plugin.json.
+  ...dated("google", "ending", "2027-05-07", "gemini-3.5-flash-lite", [
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+  ]),
   ...dated("google", "retired", "2026-02-17", "gemini-3.5-flash-lite", ["gemini-2.5-flash-preview-09-2025"]),
   ...dated("google", "retired", "2026-03-31", "gemini-3.5-flash-lite", ["gemini-2.5-flash-lite-preview-09-2025"]),
   replaced("google", "gemini-2.5-flash", "gemini-3.5-flash-lite", "2026-12-01"),
@@ -131,9 +133,11 @@ export const MODEL_LIFECYCLE: readonly ModelLifecycleEntry[] = [
   replaced("google", "gemini-3.5-flash", "gemini-3.6-flash"),
 ];
 
-// Provider halves that reach the vendor's own API. Everything else stays silent:
-// aggregators and local runtimes keep their own catalogues, and openai-codex/ and
-// codex/ are ChatGPT-login routes with their own model list.
+// Provider ids that stand for the vendor itself, judged by the vendor's API dates.
+// Everything else stays silent: aggregators and local runtimes keep their own
+// catalogues, and openai-codex/ and codex/ are legacy names for the ChatGPT login,
+// which has its own model list. openai/ can be a ChatGPT login too; a ref doesn't
+// tell which. An address set in models.providers is the auditor's concern.
 const VENDOR_ROUTES: ReadonlyMap<string, ModelVendor> = new Map<string, ModelVendor>([
   ["openai", "openai"],
   ["anthropic", "anthropic"],
@@ -148,17 +152,34 @@ const BY_VENDOR_AND_ID: ReadonlyMap<string, ModelLifecycleEntry> = new Map(
 );
 
 /**
+ * Splits a "provider/model@profile" ref on the first "/", trimming the parts. As
+ * in OpenClaw's splitTrailingAuthProfile, "@" after the last "/" starts an auth
+ * profile, unless a date (@20240513) or quantisation tag (@q4_k_m, @8bit) follows.
+ */
+export function splitModelRef(ref: string): { provider: string; model: string; profile?: string } {
+  const slash = ref.indexOf("/");
+  const provider = ref.slice(0, Math.max(slash, 0)).trim();
+  const model = ref.slice(slash + 1).trim();
+  let at = model.indexOf("@", model.lastIndexOf("/") + 1);
+  for (const partOfModel of [/^\d{8}(?:@|$)/, /^(?:i?q\d+(?:_[a-z0-9]+)*|\d+bit)(?:@|$)/i]) {
+    if (at > 0 && partOfModel.test(model.slice(at + 1))) at = model.indexOf("@", at + 1);
+  }
+  const profile = at > 0 ? model.slice(at + 1).trim() : "";
+  return profile ? { provider, model: model.slice(0, at).trim(), profile } : { provider, model };
+}
+
+/**
  * Lifecycle entry for a "provider/model" ref, with `status` as of `now`, or null
- * when the ref is not a vendor route or the model is not listed.
+ * when the provider is not a vendor's or the model is not listed.
  *
- * The ref is split on the first "/" (as OpenClaw does) and the model half must
- * match exactly: gpt-4.1-mini is not gpt-4.1. A dated model works through its
- * date (UTC) and is retired from the next day.
+ * Read as OpenClaw reads it: any case for the provider, auth profile ignored. The
+ * model must match exactly, case included: gpt-4.1-mini is not gpt-4.1. A dated
+ * model works through its date (UTC) and is retired from the next day.
  */
 export function lookupModelLifecycle(ref: string, now: Date = new Date()): ModelLifecycleEntry | null {
-  const slash = ref.indexOf("/");
-  const vendor = VENDOR_ROUTES.get(ref.slice(0, Math.max(slash, 0)));
-  const entry = vendor && BY_VENDOR_AND_ID.get(`${vendor}/${ref.slice(slash + 1)}`);
+  const { provider, model } = splitModelRef(ref);
+  const vendor = VENDOR_ROUTES.get(provider.toLowerCase());
+  const entry = vendor && BY_VENDOR_AND_ID.get(`${vendor}/${model}`);
   if (!entry) return null;
   if (entry.status === "replaced") return entry;
   return { ...entry, status: now.toISOString().slice(0, 10) > entry.date ? "retired" : "ending" };

@@ -13,12 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Anthropic or Google has retired (**fail**), or has dated for retirement or
   replaced (**warn**), with the date where the vendor gives one, the
   replacement and the vendor's page. It reads `model`, `imageModel`, `pdfModel`,
-  `utilityModel`, `heartbeat.model`, `subagents.model` and `compaction.model` in
-  `agents.defaults` (primary and fallbacks), each agent's own `model`
-  (`agents.entries`, else `agents.list`) and `tools.media.image.models`. A dated model becomes
-  a fail by itself once its date passes. Only the vendors' own routes are
-  checked; OpenRouter and other aggregators, local runtimes and the
-  ChatGPT-login routes (`openai-codex/`, `codex/`) are not. Never auto-fixed.
+  `utilityModel`, `subagents.model` and `compaction.model` in `agents.defaults`,
+  `model`, `utilityModel` and `subagents.model` of each agent (`agents.entries`,
+  else `agents.list`), all with their fallbacks, and `tools.media.image.models`.
+  A dated model becomes a fail by itself once its date passes. Never auto-fixed.
+  - Only the vendors' own provider ids are checked. OpenRouter and other
+    aggregators, local runtimes and the old `openai-codex/` and `codex/` prefixes
+    are skipped, and so is a provider whose `baseUrl` in `models.providers` isn't
+    the vendor's own API. An address in an agent's own `models.json` isn't seen.
+  - The dates are the API's. An `openai/` model used through a ChatGPT login is
+    judged by them too, though OpenAI keeps a separate list for that login.
 
 ### Fixed
 
