@@ -220,7 +220,6 @@ describe("auditModelLifecycle", () => {
     "pdfModel",
     "utilityModel",
     "subagents.model",
-    "compaction.model",
   ])("reads agents.defaults.%s as a string and as primary plus fallbacks", (key) => {
     const at = (value: unknown) => {
       const [outer, inner] = key.split(".");
@@ -271,6 +270,69 @@ describe("auditModelLifecycle", () => {
   it("ignores the retired heartbeat block", () => {
     const config = { agents: { defaults: { heartbeat: { model: "openai/gpt-5" } } } } as OpenClawConfig;
     expect(auditModelLifecycle(config, NOW)).toEqual([]);
+  });
+
+  it("ignores the retired compaction.model", () => {
+    const config: OpenClawConfig = { agents: { defaults: { compaction: { model: "openai/gpt-5" } } } };
+    expect(auditModelLifecycle(config, NOW)).toEqual([]);
+  });
+
+  describe("with media entries", () => {
+    const LISTS = ["tools.media.models", "tools.media.image.models"];
+    const ELSEWHERE = "http://127.0.0.1:1234/v1";
+    const gpt5 = { provider: "openai", model: "gpt-5" };
+    /** Checks of the findings when both lists hold these entries, next to per-kind settings. */
+    const checks = (models: unknown, kinds: { image?: object; audio?: object; video?: object } = {}) => {
+      const media = { ...kinds, models, image: { ...kinds.image, models } };
+      return auditModelLifecycle({ tools: { media } } as OpenClawConfig, NOW).map((r) => r.check);
+    };
+
+    it.each([
+      ["provider plus model", gpt5, {}],
+      ["a full ref", { model: "openai/gpt-5" }, {}],
+      ["any capability tag", { ...gpt5, capabilities: ["audio"] }, {}],
+      ["type provider, even with a command", { ...gpt5, type: "provider", command: "x" }, {}],
+      ["its own vendor baseUrl, whatever the kinds say", { ...gpt5, baseUrl: "https://api.openai.com/v1" }, { image: { baseUrl: ELSEWHERE } }],
+      ["a vendor baseUrl for the kind", gpt5, { image: { baseUrl: "https://api.openai.com/v1" } }],
+    ])("flags an entry with %s in both lists", (_name, entry, kinds) => {
+      expect(checks([entry], kinds)).toEqual(LISTS);
+    });
+
+    it.each([
+      ["type cli", { ...gpt5, type: "cli" }, {}],
+      ["only a command", { ...gpt5, command: "whisper" }, {}],
+      ["its own baseUrl elsewhere", { ...gpt5, baseUrl: ELSEWHERE }, {}],
+      ["its own unusable baseUrl", { ...gpt5, baseUrl: "${URL}" }, { image: { baseUrl: "https://api.openai.com/v1" } }],
+      ["an image baseUrl elsewhere", gpt5, { image: { baseUrl: ELSEWHERE } }],
+      ["an audio baseUrl elsewhere", gpt5, { audio: { baseUrl: ELSEWHERE } }],
+      ["a video baseUrl elsewhere", gpt5, { video: { baseUrl: ELSEWHERE } }],
+    ])("is silent for an entry with %s", (_name, entry, kinds) => {
+      expect(checks([entry], kinds)).toEqual([]);
+    });
+
+    it("flags a model that is listed again without the other address", () => {
+      expect(checks([{ ...gpt5, baseUrl: ELSEWHERE }, gpt5])).toEqual(LISTS);
+    });
+
+    it("skips a provider that models.providers sends elsewhere", () => {
+      const config: OpenClawConfig = {
+        tools: { media: { models: [gpt5, { model: "anthropic/claude-sonnet-4-5" }] } },
+        models: { providers: { openai: { baseUrl: ELSEWHERE } } },
+      };
+      expect(only(config).message).toContain("anthropic/claude-sonnet-4-5 (tools.media.models)");
+    });
+
+    it("does not read the old audio and video lists", () => {
+      const config: OpenClawConfig = { tools: { media: { audio: { models: [gpt5] }, video: { models: [gpt5] } } } };
+      expect(auditModelLifecycle(config, NOW)).toEqual([]);
+    });
+
+    it("tolerates array holes and malformed values", () => {
+      expect(checks([, gpt5])).toEqual(LISTS);
+      for (const models of [null, 5, "x", {}, [null, 3, "x", { model: 4 }, { provider: 1, model: "x" }]]) {
+        expect(checks(models)).toEqual([]);
+      }
+    });
   });
 
   describe("with models.providers", () => {
