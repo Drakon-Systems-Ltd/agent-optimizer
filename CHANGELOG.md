@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A dated model becomes a fail by itself once its date passes. Never auto-fixed.
   - Only the vendors' own provider ids are checked. OpenRouter and other
     aggregators, local runtimes and the old `openai-codex/` and `codex/` prefixes
-    are skipped, and so is a provider whose `baseUrl` in `models.providers` isn't
-    the vendor's own API. An address in an agent's own `models.json` isn't seen.
+    are skipped, and so is a provider when its `baseUrl` in `models.providers`, or
+    that of any of its models, isn't the vendor's own API. An address in an
+    agent's own `models.json` isn't seen.
   - The dates are the API's. An `openai/` model used through a ChatGPT login is
     judged by them too, though OpenAI keeps a separate list for that login.
 

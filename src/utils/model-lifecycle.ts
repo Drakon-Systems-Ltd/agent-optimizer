@@ -1,6 +1,7 @@
 // Models their own vendor has retired, dated for retirement or replaced.
 // Single source of truth for the Model Lifecycle auditor; read from the vendor
-// pages below on 2026-12-31. List only what a vendor page states: an unlisted
+// pages below on 2026-12-31. List only what a vendor page states, except
+// where OpenClaw rewrites the id (see the Google rows): an unlisted
 // model is "unknown", never "fine" or "bad". Image, audio, realtime, embedding,
 // fine-tuned and completions-only models are left out on purpose.
 //
