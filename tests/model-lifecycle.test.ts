@@ -8,6 +8,13 @@ import type { OpenClawConfig } from "../src/types.js";
 const NOW = new Date("2026-12-31T12:00:00Z");
 const withPrimary = (primary: string): OpenClawConfig => ({ agents: { defaults: { model: { primary } } } });
 
+/** The single finding for a config; fails by assertion when there is none or several. */
+function only(config: OpenClawConfig, now = NOW) {
+  const results = auditModelLifecycle(config, now);
+  expect(results).toHaveLength(1);
+  return results[0];
+}
+
 describe("MODEL_LIFECYCLE table", () => {
   it("lists each model once, with a real date and a source", () => {
     const keys = MODEL_LIFECYCLE.map((e) => `${e.provider}/${e.id}`);
@@ -82,29 +89,29 @@ describe("lookupModelLifecycle", () => {
   });
 
   it("turns a dated model into a retired one the day after its date", () => {
-    const at = (iso: string) => lookupModelLifecycle("openai/gpt-4o", new Date(iso))!.status;
+    const at = (iso: string) => lookupModelLifecycle("openai/gpt-4o", new Date(iso))?.status;
     expect(at("2027-01-14T23:59:59Z")).toBe("ending");
     expect(at("2027-01-15T00:00:00Z")).toBe("retired");
   });
 
   it("keeps a replaced model replaced, whatever the date", () => {
-    expect(lookupModelLifecycle("google/gemini-2.5-flash", new Date("2030-01-01T00:00:00Z"))!.status).toBe("replaced");
+    expect(lookupModelLifecycle("google/gemini-2.5-flash", new Date("2030-01-01T00:00:00Z"))?.status).toBe("replaced");
   });
 });
 
 describe("auditModelLifecycle", () => {
   it("fails a retired model and suggests the replacement on the same route", () => {
-    const [r, ...rest] = auditModelLifecycle(withPrimary("claude-cli/claude-sonnet-4-5"), NOW);
-    expect(rest).toEqual([]);
+    const r = only(withPrimary("claude-cli/claude-sonnet-4-5"));
     expect(r.status).toBe("fail");
-    expect(r.message).toContain("agents.defaults.model.primary");
+    expect(r.check).toBe("agents.defaults.model.primary"); // uploaded by monitor: no config values
+    expect(r.message).toContain("claude-cli/claude-sonnet-4-5 (agents.defaults.model.primary)");
     expect(r.message).toContain("was retired by Anthropic on 2026-11-30");
     expect(r.fix).toContain('"claude-cli/claude-sonnet-5-6"');
     expect(r.fix).toContain("https://platform.claude.com/");
   });
 
   it("names no replacement when none is known", () => {
-    const [r] = auditModelLifecycle(withPrimary("openai/o3"), NOW);
+    const r = only(withPrimary("openai/o3"));
     expect(r.status).toBe("fail");
     expect(r.fix).toBe(
       "Replace it with a model OpenAI lists as active (https://developers.openai.com/api/docs/deprecations)"
@@ -113,8 +120,8 @@ describe("auditModelLifecycle", () => {
 
   it("warns before the date and fails after it", () => {
     const config = withPrimary("openai/gpt-4.1-mini");
-    const [before] = auditModelLifecycle(config, NOW);
-    const [after] = auditModelLifecycle(config, new Date("2027-01-15T00:00:00Z"));
+    const before = only(config);
+    const after = only(config, new Date("2027-01-15T00:00:00Z"));
     expect(before.status).toBe("warn");
     expect(before.message).toContain("is being retired by OpenAI on 2027-01-14");
     expect(after.status).toBe("fail");
@@ -122,7 +129,7 @@ describe("auditModelLifecycle", () => {
   });
 
   it("says replaced, not shut down, for a model that still answers", () => {
-    const [r] = auditModelLifecycle(withPrimary("google-ai/gemini-2.5-flash"), NOW);
+    const r = only(withPrimary("google-ai/gemini-2.5-flash"));
     expect(r.status).toBe("warn");
     expect(r.message).toContain("replaced");
     expect(r.message).toContain("google-ai/gemini-3.5-flash-lite");
@@ -149,23 +156,23 @@ describe("auditModelLifecycle", () => {
         },
       },
     };
-    expect(auditModelLifecycle(config, NOW).map((r) => r.check)).toEqual([
-      "agents.defaults.model.primary: openai/gpt-4o",
-      "agents.defaults.model.fallbacks: openai/gpt-4o",
-      "agents.defaults.model.fallbacks: openai/gpt-5",
-      "agents.defaults.imageModel.primary: openai/gpt-4.1",
-      "agents.defaults.imageModel.fallbacks: google/gemini-2.0-flash",
-      "tools.media.image.models: openai/gpt-4o-mini",
+    expect(auditModelLifecycle(config, NOW).map((r) => r.message.split(")")[0])).toEqual([
+      "openai/gpt-4o (agents.defaults.model.primary",
+      "openai/gpt-4o (agents.defaults.model.fallbacks",
+      "openai/gpt-5 (agents.defaults.model.fallbacks",
+      "openai/gpt-4.1 (agents.defaults.imageModel.primary",
+      "google/gemini-2.0-flash (agents.defaults.imageModel.fallbacks",
+      "openai/gpt-4o-mini (tools.media.image.models",
     ]);
   });
 
-  it("reads a plain-string imageModel, also when no primary model is set", () => {
-    const results = auditModelLifecycle({ agents: { defaults: { imageModel: "openai/gpt-4.1-mini" } } }, NOW);
-    expect(results.map((r) => r.check)).toEqual(["agents.defaults.imageModel: openai/gpt-4.1-mini"]);
+  it.each(["imageModel", "model"])("reads a plain-string %s", (key) => {
+    const r = only({ agents: { defaults: { [key]: "openai/gpt-4.1-mini" } } } as OpenClawConfig);
+    expect(r.check).toBe(`agents.defaults.${key}`);
   });
 
   it("is never auto-fixable", () => {
-    const [r] = auditModelLifecycle(withPrimary("openai/gpt-4o"), NOW);
+    const r = only(withPrimary("openai/gpt-4o"));
     expect(r.autoFixable).toBeUndefined();
     expect(r.apply).toBeUndefined();
   });

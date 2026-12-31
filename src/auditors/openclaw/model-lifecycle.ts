@@ -72,7 +72,8 @@ export function auditModelLifecycle(config: OpenClawConfig, now: Date = new Date
     const replacement = entry.replacement ? `${ref.slice(0, ref.indexOf("/"))}/${entry.replacement}` : null;
     results.push({
       category: "Model Lifecycle",
-      check: `${path}: ${ref}`,
+      // Path only: `monitor run` uploads `check`, and promises no config values.
+      check: path,
       status: entry.status === "retired" ? "fail" : "warn",
       message: describe(ref, path, entry, replacement),
       fix: replacement

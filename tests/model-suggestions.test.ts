@@ -22,6 +22,7 @@ const LISTED_ID = new RegExp(
 
 /** String and template text in a source file that names a model on the lifecycle list. */
 function listedModelsInText(name: string, source: string): string[] {
+  if (!LISTED_ID.test(source)) return []; // parsing is slow; most files name none
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
   const hits: string[] = [];
   const visit = (node: ts.Node): void => {
@@ -92,9 +93,9 @@ describe("the OpenClaw audit run", () => {
       openclawVersion: "2026.12.3",
       showProgress: false,
     }).filter((r) => r.category === "Model Lifecycle");
-    expect(results.map((r) => [r.status, r.check])).toEqual([
-      ["warn", "agents.defaults.model.primary: openai/gpt-4.1-mini"],
-      ["fail", "agents.defaults.model.fallbacks: anthropic/claude-sonnet-4-5"],
+    expect(results.map((r) => [r.status, r.check, r.message.split(" ")[0]])).toEqual([
+      ["warn", "agents.defaults.model.primary", "openai/gpt-4.1-mini"],
+      ["fail", "agents.defaults.model.fallbacks", "anthropic/claude-sonnet-4-5"],
     ]);
   });
 });
