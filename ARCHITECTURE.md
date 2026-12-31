@@ -41,6 +41,7 @@ src/
 ├── auditors/
 │   ├── index.ts              # Audit orchestrator
 │   ├── model-config.ts       # Model/fallback/thinking validation
+│   ├── model-lifecycle.ts    # Retired/ending/replaced models in use
 │   ├── auth-profiles.ts      # Token expiry, duplicate keys, coverage
 │   ├── token-efficiency.ts   # Context size, heartbeat, compaction
 │   ├── plugins.ts            # Plugin allowlist, stale installs
@@ -63,6 +64,7 @@ Each auditor is a pure function: `(config, context?) → AuditResult[]`
 | Module | What It Checks | Reads |
 |--------|---------------|-------|
 | `model-config` | Primary model, fallbacks, thinkingDefault, unknown keys | `openclaw.json` |
+| `model-lifecycle` | Models the vendor has retired, dated or replaced: default, image, PDF, utility and subagent models, per-agent main, utility and subagent models, `tools.media.models` and the older `tools.media.image.models`; not hooks, channel overrides, the exec reviewer or `decisionModel` | `openclaw.json` |
 | `auth-profiles` | Token expiry, duplicates, provider coverage | `auth-profiles.json` |
 | `token-efficiency` | Context window, heartbeat, subagents, compaction, pruning | `openclaw.json` |
 | `plugins` | Allowlist gaps, stale installs, orphaned entries | `openclaw.json` |

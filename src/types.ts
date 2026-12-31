@@ -101,8 +101,8 @@ export interface OpenClawConfig {
       allow?: string[];
       deny?: string[];
     }>;
-    // Media-understanding model overrides (v2026.5+). Per-kind entries take
-    // precedence over shared tools.media.models.
+    // Media-understanding models. OpenClaw 2026.12 uses only the shared `models`;
+    // doctor moves matching entries of the older per-kind `models` lists into it.
     media?: {
       models?: MediaModelRef[];
       image?: { enabled?: boolean; models?: MediaModelRef[] };
@@ -150,6 +150,7 @@ export interface AgentDefaults {
   maxConcurrent?: number;
   subagents?: {
     maxConcurrent?: number;
+    model?: AgentModelRef;
   };
   thinkingDefault?: string;
   imageMaxDimensionPx?: number;
@@ -208,6 +209,9 @@ export interface AgentEntry {
   name: string;
   workspace: string;
   agentDir: string;
+  model?: AgentModelRef;
+  utilityModel?: AgentModelRef;
+  subagents?: { model?: AgentModelRef };
   tools?: {
     alsoAllow?: string[];
     deny?: string[];

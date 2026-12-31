@@ -3,6 +3,7 @@ import chalk from "chalk";
 import type { AuditResult, OpenClawConfig } from "../../types.js";
 import { getConfigLoadIssues } from "../../utils/config.js";
 import { auditModelConfig } from "./model-config.js";
+import { auditModelLifecycle } from "./model-lifecycle.js";
 import { auditAuthProfiles } from "./auth-profiles.js";
 import { auditTokenEfficiency } from "./token-efficiency.js";
 import { auditPlugins } from "./plugins.js";
@@ -61,6 +62,7 @@ export function runOpenClawAuditors(opts: OpenClawRunnerOpts): AuditResult[] {
         })),
     },
     { name: "Model Config", run: () => auditModelConfig(config) },
+    { name: "Model Lifecycle", run: () => auditModelLifecycle(config) },
     { name: "Auth Profiles", run: () => auditAuthProfiles(config, agentDir) },
     { name: "Cost Estimator", run: () => auditCostEstimate(config, agentDir) },
     { name: "Token Efficiency", run: () => auditTokenEfficiency(config) },

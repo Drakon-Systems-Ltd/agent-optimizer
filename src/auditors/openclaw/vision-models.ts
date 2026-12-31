@@ -24,7 +24,7 @@ function malformedRef(label: string, value: unknown): AuditResult {
     check: "imageModel ref",
     status: "warn",
     message: `${label} ${shown} ${reason}.`,
-    fix: 'Use "provider/model" form, e.g. "openai/gpt-4.1-mini"',
+    fix: 'Use "provider/model" form, e.g. "openai/gpt-6-luna"',
   };
 }
 
@@ -47,7 +47,7 @@ export function auditVisionModels(config: OpenClawConfig): AuditResult[] {
         check: "imageModel ref",
         status: "warn",
         message: `imageModel "${imageModel}" lacks provider/model form — OpenClaw splits on the first "/" and will silently ignore this ref.`,
-        fix: 'Use "provider/model" form, e.g. "openai/gpt-4.1-mini"',
+        fix: 'Use "provider/model" form, e.g. "openai/gpt-6-luna"',
       });
     }
   } else if (imageModel && typeof imageModel === "object") {
@@ -80,7 +80,7 @@ export function auditVisionModels(config: OpenClawConfig): AuditResult[] {
           check: "image model entry",
           status: "warn",
           message: `tools.media.image.models[${index}] is missing provider/model — supply both a non-empty provider and model, or a model in "provider/model" form.`,
-          fix: 'Set provider + model (e.g. provider:"openai", model:"gpt-4.1-mini") or a model "provider/model" ref',
+          fix: 'Set provider + model (e.g. provider:"openai", model:"gpt-6-luna") or a model "provider/model" ref',
         });
       }
     });

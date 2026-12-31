@@ -42,7 +42,7 @@ export function auditModelConfig(config: OpenClawConfig): AuditResult[] {
       check: "Primary model set",
       status: "fail",
       message: "No primary model configured",
-      fix: 'Set agents.defaults.model.primary (e.g. "anthropic/claude-sonnet-4-6")',
+      fix: 'Set agents.defaults.model.primary (e.g. "anthropic/claude-sonnet-5-6")',
     });
     return results;
   }

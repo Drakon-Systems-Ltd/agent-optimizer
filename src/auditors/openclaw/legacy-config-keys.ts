@@ -429,6 +429,28 @@ function readGrantList(record: Record<string, unknown>, key: string): string[] |
     : undefined;
 }
 
+/**
+ * Per-agent config blocks with their path. Mirrors OpenClaw 2026.9.8
+ * visitAgentEntries: agents.entries.<id> when present, otherwise agents.list[i].
+ * `genericPath` leaves out the user-chosen agent id.
+ */
+export function configuredAgents(
+  config: OpenClawConfig
+): Array<{ path: string; genericPath: string; agent: unknown }> {
+  const entries = getPath(config, ["agents", "entries"]);
+  if (entries && typeof entries === "object" && !Array.isArray(entries)) {
+    return Object.entries(entries as Record<string, unknown>).map(([id, agent]) => ({
+      path: `agents.entries.${id}`,
+      genericPath: "agents.entries.*",
+      agent,
+    }));
+  }
+  const list = getPath(config, ["agents", "list"]);
+  if (!Array.isArray(list)) return [];
+  // flatMap skips array holes and keeps the original indexes; map would return the holes.
+  return list.flatMap((agent, i) => ({ path: `agents.list[${i}]`, genericPath: `agents.list[${i}]`, agent }));
+}
+
 export function auditLegacyConfigKeys(config: OpenClawConfig): AuditResult[] {
   const results: AuditResult[] = [];
 
@@ -575,19 +597,8 @@ export function auditLegacyConfigKeys(config: OpenClawConfig): AuditResult[] {
   };
   reportCodeMode(config, "");
 
-  // Per-agent Code Mode keys. Mirrors OpenClaw 2026.9.8 visitAgentEntries:
-  // agents.entries.<id> when present, otherwise agents.list[i].
-  const agentScopes: Array<[string, unknown]> = [];
-  const agentEntries = getPath(config, ["agents", "entries"]);
-  const agentList = getPath(config, ["agents", "list"]);
-  if (agentEntries && typeof agentEntries === "object" && !Array.isArray(agentEntries)) {
-    for (const [id, agent] of Object.entries(agentEntries as Record<string, unknown>)) {
-      agentScopes.push([`agents.entries.${id}`, agent]);
-    }
-  } else if (Array.isArray(agentList)) {
-    agentList.forEach((agent, index) => agentScopes.push([`agents.list[${index}]`, agent]));
-  }
-  for (const [label, agent] of agentScopes) {
+  // Per-agent Code Mode keys.
+  for (const { path: label, agent } of configuredAgents(config)) {
     reportCodeMode(agent, `${label}.`);
     if (hasOwnKey(agent, "heartbeat") && (agent as Record<string, unknown>).heartbeat !== undefined) {
       results.push({ category: "Legacy Config", check: `${label}.heartbeat`, status: "warn",
