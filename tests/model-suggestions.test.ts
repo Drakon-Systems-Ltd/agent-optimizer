@@ -14,7 +14,10 @@ const SRC = join(import.meta.dirname, "..", "src");
 // Places that may name an old model because they describe models people still
 // have configured. Everything else under src/ is treated as text we show.
 const DATA_FILES = new Set(["utils/model-lifecycle.ts", "utils/model-costs.ts"]);
-const DATA_CONSTANTS = new Set(["NO_XHIGH_THINKING", "MINIMAL_MAPS_TO_LOW"]);
+const DATA_CONSTANTS = new Set([
+  "auditors/openclaw/model-config.ts NO_XHIGH_THINKING",
+  "auditors/openclaw/model-config.ts MINIMAL_MAPS_TO_LOW",
+]);
 
 const LISTED_ID = new RegExp(
   `(?<![\\w.-])(?:${MODEL_LIFECYCLE.map((e) => e.id.replaceAll(".", "\\.")).join("|")})(?![\\w-]|\\.\\d)`
@@ -26,12 +29,14 @@ function listedModelsInText(name: string, source: string): string[] {
   const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
   const hits: string[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && DATA_CONSTANTS.has(node.name.getText(file))) return;
-    // model.includes("gpt-4o") matches a configured model; it is not shown.
+    if (ts.isVariableDeclaration(node) && DATA_CONSTANTS.has(`${name} ${node.name.getText(file)}`)) return;
+    // The "gpt-4o" in model.includes("gpt-4o") matches a configured model; it is not shown.
     if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "includes"
+      ts.isStringLiteral(node) &&
+      ts.isCallExpression(node.parent) &&
+      node.parent.arguments.includes(node) &&
+      ts.isPropertyAccessExpression(node.parent.expression) &&
+      node.parent.expression.name.text === "includes"
     ) {
       return;
     }
@@ -58,6 +63,14 @@ describe("models named in fix text", () => {
     expect(listedModelsInText("a.ts", 'const r = { fix: \'e.g. "openai/gpt-4.1-mini"\' };')).toEqual(["a.ts:1 gpt-4.1-mini"]);
     expect(listedModelsInText("a.ts", "const r = { fix: `${x} use o3.` };")).toEqual(["a.ts:1 o3"]);
     expect(listedModelsInText("a.ts", "const r = { fix: 'gpt-5.4, gemini-2.5-flash-lite, claude-sonnet-4-6' };")).toEqual([]);
+  });
+
+  it("are only exempt in the named constants of their own file and as a direct includes() argument", () => {
+    const constant = 'const MINIMAL_MAPS_TO_LOW = { fix: "openai/gpt-4o" };';
+    expect(listedModelsInText("a.ts", constant)).toEqual(["a.ts:1 gpt-4o"]);
+    expect(listedModelsInText("auditors/openclaw/model-config.ts", constant)).toEqual([]);
+    expect(listedModelsInText("a.ts", 'let fix; [(fix = "openai/gpt-4o")].includes(fix);')).toEqual(["a.ts:1 gpt-4o"]);
+    expect(listedModelsInText("a.ts", 'model.includes("gpt-4o");')).toEqual([]);
   });
 
   it("suggest current models for the primary, vision and byProvider examples", () => {
